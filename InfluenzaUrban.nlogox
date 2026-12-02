@@ -1,0 +1,1864 @@
+<?xml version="1.0" encoding="utf-8"?>
+<model version="NetLogo 7.0.4" snapToGrid="true">
+  <code><![CDATA[;; Urban Influenza A ABM — Phase 1 Person Agents Refactor (Placeholder 4-Box Grid)
+
+breed [ citizens citizen ]
+breed [ doctors doctor ]
+breed [ guards guard ]
+breed [ stores store ]         ; Temporary 4-box placeholder buildings until Building phase
+
+turtles-own [
+  ;; === Core Flu & Person Attributes ===
+  age-group                    ; "young", "adult", "senior"
+  medical-conditions           ; "none", "allergy", "high-risk"
+  immunity-status              ; "none", "vaccinated", "natural"
+  mask                         ; "none", "cloth", "surgical", "N95"
+  has-ppe?                     ; true, false (extra barrier e.g. face shield / full PPE)
+  state                        ; "Healthy", "Incubating", "Symptomatic", "Recovered"
+  temperature                  ; 36.5 - 37.2 (Normal), 37.8+ (Fever)
+  infection-timer              ; starts at 0, increments each tick while infected
+  has-meds?                    ; true, false
+  target-location              ; location agent / patch or nobody
+  current-status               ; "wandering", "seeking-meds", "seeking-treatment", "isolating",
+                               ; "leaving", "on-duty", "treating", "patrolling", "screening", "off-duty"
+  assigned-post                ; assigned building for doctors & guards (or nobody)
+
+  ;; === Kept from Original Movement & Tracking Engine ===
+  is_moving in_shop current_store
+  test_result tested_at
+  route route_goal last_action next_interaction
+]
+
+doctors-own [
+  patients-treated             ; tracks hospital consultation workload
+]
+
+guards-own [
+  enforcement_radius           ; scan distance around guard
+  patrol-radius                ; how far around assigned-post they patrol
+  screening_target             ; current citizen being checked
+]
+
+stores-own [
+  store_name store_capacity store_capacity_limit entrance
+]
+
+patches-own [
+  walkable zone route_mark route_parent danger_radius
+]
+
+globals [
+  ;; Monitors & BFS engine
+  exit_patch entrance_patch bathroom_patch search_number ready?
+  total_infections completed_shopping normal_departures
+  escorted_departures entry_refusals failed_avoidance
+  walking-speed initial-case-count citizen-arrivals
+
+  ;; Turnover & Flu Parameters
+  enable-turnover?
+  citizen-target
+  arrival-mask-percent
+  base-infection-prob
+  exposure-radius
+  incubation-ticks
+  recovery-ticks
+  med-recovery-boost
+]
+
+
+;; ============================================================================
+;; SETUP & INITIALIZATION
+;; ============================================================================
+
+to setup
+  clear-all
+  init-flu-placeholders
+
+  ;; Synced directly to your updated UI sliders
+  set walking-speed movement-speed
+  set initial-infected min list initial-infected citizen-population
+  set doctor-population min list doctor-population (4 * initial-store-capacity)
+  set initial-case-count initial-infected
+  set citizen-target citizen-population
+  set arrival-mask-percent citizen-mask-percent
+
+  set total_infections 0
+  set completed_shopping 0
+  set normal_departures 0
+  set escorted_departures 0
+  set entry_refusals 0
+  set failed_avoidance 0
+  set citizen-arrivals 0
+
+  resize-world -16 16 -16 16
+  set-topology false false
+  set ready? false
+  reset-ticks
+
+  ask patches [
+    set walkable (abs pxcor < 16 and abs pycor < 16)
+    set zone nobody
+    set route_parent nobody
+    set danger_radius 0
+    set pcolor ifelse-value walkable [ 9 ] [ 1 ]
+  ]
+
+  set exit_patch patch 0 -15
+  set entrance_patch patch 2 -15
+  set bathroom_patch patch 0 14
+  ask exit_patch [ set pcolor red set plabel "EXIT" set plabel-color white ]
+  ask entrance_patch [ set pcolor green set plabel "ENTRY" set plabel-color white ]
+  ask bathroom_patch [ set pcolor violet set plabel "BATHROOM" set plabel-color white ]
+
+  ;; Temporary 4-box placeholder buildings
+  (foreach ["Store A" "Store B" "Food Court" "Front Desk"] [-9 9 -9 9] [9 9 -9 -9]
+    [ [nm sx sy] ->
+      create-stores 1 [
+        setxy sx sy
+        set store_name nm
+        set label nm
+        set label-color white
+        set shape "house"
+        set size 1.5
+        set color 105
+        set store_capacity_limit initial-store-capacity
+        set store_capacity 0
+        set entrance patch sx (sy - 4 * ifelse-value (sy > 0) [ 1 ] [ -1 ])
+        let owner self
+        ask patches with [ abs (pxcor - sx) <= 4 and abs (pycor - sy) <= 4 ] [
+          ifelse abs (pxcor - sx) = 4 or abs (pycor - sy) = 4
+            [ set walkable false set pcolor 1 ]
+            [ set walkable true set zone owner set pcolor 103 ]
+        ]
+        ask entrance [ set walkable true set pcolor 47 ]
+      ]
+    ])
+
+  set-default-shape citizens "person"
+  set-default-shape doctors "person"
+  set-default-shape guards "person"
+
+  let store-list sort stores
+
+  ;; Spawn Doctors
+  let doc-index 0
+  repeat doctor-population [
+    let s item (doc-index mod length store-list) store-list
+    create-doctors 1 [
+      initialize-doctor s
+      sync-location
+    ]
+    set doc-index doc-index + 1
+  ]
+
+  ;; Spawn Guards
+  let guard-index 0
+  repeat guard-population [
+    let s item (guard-index mod length store-list) store-list
+    create-guards 1 [
+      initialize-guard s
+      sync-location
+    ]
+    set guard-index guard-index + 1
+  ]
+
+  ;; Spawn Citizens
+  create-citizens citizen-population [
+    initialize-citizen
+    move-to one-of corridor-patches
+    sync-location
+  ]
+
+  ;; Apply initial mask slider
+  let masked-count min list (count citizens) (ceiling (count citizens * citizen-mask-percent / 100))
+  ask n-of masked-count citizens [
+    put-ppe (one-of ["cloth" "surgical" "N95"]) false
+  ]
+
+  ;; Seed initial flu cases
+  ask n-of initial-case-count citizens [
+    set state "Incubating"
+    set infection-timer 0
+    set total_infections total_infections + 1
+  ]
+
+  set ready? true
+  refresh-danger
+  refresh-display
+end
+
+to init-flu-placeholders
+  set enable-turnover? true
+  set exposure-radius radius-setting
+  set base-infection-prob (base-transmission-percent / 100)
+  set incubation-ticks 48
+  set recovery-ticks 168
+  set med-recovery-boost 36
+end
+
+to initialize-citizen
+  let age-roll random 100
+  set age-group (ifelse-value
+    age-roll < 25 [ "young" ]
+    age-roll < 80 [ "adult" ]
+    [ "senior" ]
+  )
+
+  let cond-roll random 100
+  set medical-conditions (ifelse-value
+    cond-roll < 10 [ "allergy" ]
+    cond-roll < 25 [ "high-risk" ]
+    [ "none" ]
+  )
+
+  set immunity-status ifelse-value (random 100 < 10) [ "vaccinated" ] [ "none" ]
+  set mask "none"
+  set has-ppe? false
+  set state "Healthy"
+  set temperature 36.5 + random-float 0.7
+  set infection-timer 0
+  set has-meds? false
+  set target-location nobody
+  set current-status "wandering"
+  set assigned-post nobody
+
+  ;; Navigation & tracking defaults
+  set is_moving false
+  set in_shop false
+  set current_store nobody
+  set test_result "Untested"
+  set tested_at -1
+  set route []
+  set route_goal nobody
+  set last_action "Setup"
+  set next_interaction 0
+  set size 0.9
+end
+
+to initialize-doctor [post]
+  initialize-citizen
+  set age-group "adult"
+  set medical-conditions "none"
+  set immunity-status "vaccinated"
+  set mask "N95"
+  set has-ppe? true
+  set assigned-post post
+  set current-status "on-duty"
+  set patients-treated 0
+
+  if post != nobody [
+    move-to post
+  ]
+end
+
+to initialize-guard [post]
+  initialize-citizen
+  set age-group "adult"
+  set mask "surgical"
+  set has-ppe? false
+  set assigned-post post
+  set enforcement_radius enforcement-radius-setting
+  set patrol-radius 3
+  set screening_target nobody
+  set current-status "patrolling"
+
+  ifelse post != nobody [
+    move-to [entrance] of post
+  ] [
+    move-to one-of corridor-patches
+  ]
+end
+
+
+;; ============================================================================
+;; MAIN SIMULATION LOOP
+;; ============================================================================
+
+to go
+  if not ready? [ stop ]
+  refresh-danger
+  ask humans [ set is_moving false ]
+
+  ;; 1. Movement & Role Actions
+  ask guards [
+    screen-and-redirect
+    patrol
+  ]
+  ask doctors [
+    consultation
+    doctor-step
+  ]
+  ask citizens [
+    citizen-step
+  ]
+  replenish-citizens
+
+  ;; 2. Exposure & Health Progression (after movement)
+  ask humans [ check-exposure ]
+  ask humans [ update-health ]
+
+  refresh-display
+  tick
+end
+
+
+;; ============================================================================
+;; ROLE DECISION STEPS & TURNOVER
+;; ============================================================================
+
+to citizen-step
+  ;; 1. Handle citizens heading out the exit
+  if current-status = "leaving" [
+    if target-location != exit_patch [
+      set target-location exit_patch
+      set route []
+      set route_goal nobody
+    ]
+    walk
+    if distance exit_patch < 0.5 [
+      depart "Normal"
+    ]
+    stop
+  ]
+
+  ;; 2. Take held medicine automatically once symptomatic
+  if has-meds? and state = "Symptomatic" [
+    take-medicine
+  ]
+
+  ;; 3. Isolating citizens step out of buildings and rest until recovered
+  if current-status = "isolating" [
+    if in_shop [
+      if target-location = nobody or is-store? target-location [
+        set target-location one-of corridor-patches
+        set route []
+        set route_goal nobody
+      ]
+      walk
+    ]
+    stop
+  ]
+
+  ;; 4. Pick a destination when idle
+  if target-location = nobody [
+    ifelse current-status = "seeking-treatment" [
+      if any? stores [ set target-location min-one-of stores [ distance myself ] ]
+    ] [
+      ifelse current-status = "seeking-meds" [
+        let eligible shopping-stores
+        set target-location ifelse-value (any? eligible) [ one-of eligible ] [ one-of corridor-patches ]
+      ] [
+        ifelse immunity-status = "none" and medical-conditions != "allergy" and random 100 < 2 [
+          seek-vaccination
+        ] [
+          let eligible shopping-stores
+          set target-location ifelse-value (any? eligible and random 100 < 60)
+            [ one-of eligible ]
+            [ one-of corridor-patches ]
+        ]
+      ]
+    ]
+    set route []
+    set route_goal nobody
+  ]
+
+  if target-location = nobody [ stop ]
+  walk
+
+  ;; 5. Handle arrival at destination
+  let goal destination-patch target-location
+  if goal != nobody and distance goal < 1.2 [
+    ifelse is-store? target-location [
+      ifelse current-status = "seeking-treatment" [
+        let target-bldg target-location
+        if not any? doctors with [ assigned-post = target-bldg and current-status != "off-duty" ] [
+          set target-location nobody
+          set current-status "wandering"
+        ]
+      ] [
+        shop target-location
+      ]
+    ] [
+      ;; Finished wandering to a corridor waypoint — small chance to head out
+      set target-location nobody
+      set route []
+      if enable-turnover? and state != "Symptomatic" and random 100 < 20 [
+        start-leaving
+      ]
+    ]
+  ]
+end
+
+to start-leaving
+  set current-status "leaving"
+  set target-location exit_patch
+  set route []
+  set route_goal nobody
+end
+
+to replenish-citizens
+  if not enable-turnover? or count citizens >= citizen-target [ stop ]
+  create-citizens 1 [
+    initialize-citizen
+    move-to entrance_patch
+    sync-location
+    if random-float 100 < arrival-mask-percent [
+      put-ppe (one-of ["cloth" "surgical" "N95"]) false
+    ]
+    set last_action "Arrive"
+    set citizen-arrivals citizen-arrivals + 1
+  ]
+end
+
+to depart [reason]
+  if breed != citizens [ stop ]
+  ifelse reason = "Escorted"
+    [ set escorted_departures escorted_departures + 1 ]
+    [ set normal_departures normal_departures + 1 ]
+  let old-store current_store
+  if old-store != nobody [
+    ask old-store [ set store_capacity max list 0 (store_capacity - 1) ]
+  ]
+  die
+end
+
+to doctor-step
+  if state = "Symptomatic" [
+    if has-meds? [ take-medicine ]
+    set current-status "off-duty"
+    stop
+  ]
+
+  ;; Return to duty after recovery
+  if state = "Recovered" and current-status = "off-duty" [
+    set current-status "on-duty"
+  ]
+
+  ;; Move toward waiting patients inside assigned post, otherwise patrol inside post
+  if assigned-post != nobody and current-status = "on-duty" [
+    let waiting-patients citizens with [
+      current_store = [assigned-post] of myself and
+      (state = "Symptomatic" or current-status = "seeking-treatment")
+    ]
+    ifelse any? waiting-patients [
+      let nearest-patient min-one-of waiting-patients [ distance myself ]
+      travel [patch-here] of nearest-patient false
+    ] [
+      let goal destination-patch target-location
+      if goal = nobody or distance goal < 0.5 [
+        set target-location one-of patches with [ zone = [assigned-post] of myself ]
+        set route []
+        set route_goal nobody
+      ]
+      let next-goal destination-patch target-location
+      if next-goal != nobody [
+        travel next-goal false
+      ]
+    ]
+  ]
+end
+
+
+;; ============================================================================
+;; SHARED HUMAN HEALTH & ACTION METHODS
+;; ============================================================================
+
+to check-exposure
+  if state != "Healthy" [ stop ]
+
+  let contagious-neighbors ((other humans) in-radius exposure-radius) with [
+    state = "Incubating" or state = "Symptomatic"
+  ]
+  if not any? contagious-neighbors [ stop ]
+
+  ask contagious-neighbors [
+    let prob base-infection-prob
+
+    ;; 1. Mask protection (source + target)
+    set prob prob * (1 - mask-reduction mask)
+    set prob prob * (1 - mask-reduction [mask] of myself)
+
+    ;; 2. Extra PPE protection
+    if [has-ppe?] of myself [ set prob prob * 0.7 ]
+
+    ;; 3. Immunity protection
+    if [immunity-status] of myself = "vaccinated" [ set prob prob * 0.5 ]
+    if [immunity-status] of myself = "natural"    [ set prob prob * 0.2 ]
+
+    ;; 4. Vulnerability modifiers
+    if [medical-conditions] of myself = "high-risk" [ set prob prob * 1.25 ]
+    if [age-group] of myself = "senior"             [ set prob prob * 1.15 ]
+
+    if [state] of myself = "Healthy" and random-float 1.0 < prob [
+      ask myself [
+        set state "Incubating"
+        set infection-timer 0
+        set total_infections total_infections + 1
+      ]
+    ]
+  ]
+end
+
+to-report mask-reduction [m]
+  report (ifelse-value
+    m = "N95"      [ 0.85 ]
+    m = "surgical" [ 0.50 ]
+    m = "cloth"    [ 0.20 ]
+    [ 0.0 ]
+  )
+end
+
+to update-health
+  if not (state = "Incubating" or state = "Symptomatic") [ stop ]
+
+  set infection-timer infection-timer + 1
+
+  ;; Transition 1: Incubating -> Symptomatic (triggers fever spike)
+  if state = "Incubating" and infection-timer >= incubation-ticks [
+    set state "Symptomatic"
+    set temperature 37.8 + random-float 1.7
+    if breed = citizens [
+      set current-status ifelse-value (has-meds?) [ "isolating" ] [ "seeking-meds" ]
+    ]
+    if breed = doctors or breed = guards [
+      set current-status "off-duty"
+    ]
+  ]
+
+  ;; Transition 2: Symptomatic -> Recovered (slower for high-risk / seniors)
+  let personal-recovery recovery-ticks
+  if medical-conditions = "high-risk" or age-group = "senior" [
+    set personal-recovery recovery-ticks * 1.3
+  ]
+
+  if state = "Symptomatic" and infection-timer >= personal-recovery [
+    set state "Recovered"
+    set immunity-status "natural"
+    set temperature 36.5 + random-float 0.7
+    set test_result "Cleared"
+    set infection-timer 0
+    if breed = citizens [
+      ifelse enable-turnover? [ start-leaving ] [ set current-status "wandering" ]
+    ]
+    if breed = doctors  [ set current-status "on-duty" ]
+    if breed = guards   [ set current-status "patrolling" ]
+  ]
+end
+
+to put-ppe [new-mask grant-ppe?]
+  if mask-rank new-mask > mask-rank mask [
+    set mask new-mask
+    set last_action (word "Equip " new-mask)
+  ]
+  if grant-ppe? [
+    set has-ppe? true
+  ]
+end
+
+to-report mask-rank [m]
+  report (ifelse-value
+    m = "N95"      [ 3 ]
+    m = "surgical" [ 2 ]
+    m = "cloth"    [ 1 ]
+    [ 0 ]
+  )
+end
+
+to take-medicine
+  if not has-meds? or state != "Symptomatic" [ stop ]
+  set has-meds? false
+  set infection-timer infection-timer + med-recovery-boost
+  set last_action "Take Meds"
+end
+
+to walk
+  if target-location = nobody [ stop ]
+  let goal destination-patch target-location
+  if goal = nobody [
+    set target-location nobody
+    stop
+  ]
+  travel goal false
+end
+
+to shop [loc]
+  if loc = nobody or distance loc > 1.5 [ stop ]
+
+  ;; 1. Buy medicine if sick/seeking meds and not allergic
+  if not has-meds? and (current-status = "seeking-meds" or state = "Symptomatic") [
+    if medical-conditions != "allergy" [
+      set has-meds? true
+      set last_action "Buy Meds"
+      ;; TODO (Building phase): ask loc [ set med-stock med-stock - 1 ]
+    ]
+  ]
+
+  ;; 2. Buy or upgrade mask if unmasked or wearing a low-tier mask
+  if mask = "none" or mask = "cloth" [
+    put-ppe "surgical" false
+    ;; TODO (Building phase): ask loc [ set ppe-stock ppe-stock - 1 ]
+  ]
+
+  set completed_shopping completed_shopping + 1
+  set target-location nobody
+  set route []
+  set route_goal nobody
+  ifelse state = "Symptomatic" [
+    set current-status "isolating"
+  ] [
+    ifelse enable-turnover? [ start-leaving ] [ set current-status "wandering" ]
+  ]
+end
+
+to seek-vaccination
+  if medical-conditions = "allergy" or immunity-status != "none" [ stop ]
+  if any? stores [
+    set target-location min-one-of stores [ distance myself ]
+    set current-status "seeking-treatment"
+    set route []
+    set route_goal nobody
+  ]
+end
+
+to check-temperature [patient]
+  if patient = nobody [ stop ]
+  ask patient [
+    set tested_at ticks
+    ifelse temperature >= 37.8 [
+      set test_result "Fever"
+    ] [
+      set test_result "Cleared"
+    ]
+  ]
+end
+
+
+;; ============================================================================
+;; DOCTOR METHODS
+;; ============================================================================
+
+to consultation
+  if state = "Symptomatic" [
+    set current-status "off-duty"
+    stop
+  ]
+  if current-status = "off-duty" or ticks < next_interaction [ stop ]
+
+  let visitors (citizens in-radius 1.5) with [
+    ticks >= next_interaction and
+    (state = "Symptomatic" or current-status = "seeking-treatment" or mask = "none")
+  ]
+  if not any? visitors [
+    set current-status "on-duty"
+    stop
+  ]
+
+  let patient min-one-of visitors [ distance myself ]
+  set current-status "treating"
+
+  check-temperature patient
+
+  if [mask] of patient = "none" or [mask] of patient = "cloth" [
+    give-ppe patient
+  ]
+
+  ifelse [test_result] of patient = "Fever" or [state] of patient = "Symptomatic" [
+    give-meds patient
+  ] [
+    if [current-status] of patient = "seeking-treatment" [
+      vaccinate patient
+    ]
+  ]
+
+  set patients-treated patients-treated + 1
+  set last_action "Consult"
+  set next_interaction ticks + 15
+  ask patient [
+    set next_interaction ticks + 15
+    set target-location nobody
+    set route []
+    set route_goal nobody
+    if current-status = "seeking-treatment" [
+      ifelse enable-turnover? and state != "Symptomatic" [
+        start-leaving
+      ] [
+        set current-status "wandering"
+      ]
+    ]
+  ]
+  set current-status "on-duty"
+end
+
+to give-ppe [patient]
+  if patient = nobody [ stop ]
+  ;; TODO (Building phase): check [ppe-stock] of assigned-post > 0 and deduct 1
+  ask patient [ put-ppe "surgical" false ]
+  set last_action "Give PPE"
+end
+
+to give-meds [patient]
+  if patient = nobody [ stop ]
+  if [state] of patient != "Symptomatic" or [medical-conditions] of patient = "allergy" [ stop ]
+  ;; TODO (Building phase): check [med-stock] of assigned-post > 0 and deduct 1
+  ask patient [
+    set infection-timer infection-timer + (med-recovery-boost * 1.5)
+    set has-meds? true
+    set current-status "isolating"
+    set last_action "Hospital Treatment"
+  ]
+  set last_action "Give Meds"
+end
+
+to vaccinate [patient]
+  if patient = nobody [ stop ]
+  if [medical-conditions] of patient = "allergy" or [immunity-status] of patient != "none" [ stop ]
+  if [state] of patient = "Symptomatic" [ stop ]
+  ;; TODO (Building phase): check [vaccine-stock] of assigned-post > 0 and deduct 1
+  ask patient [
+    set immunity-status "vaccinated"
+    set last_action "Vaccinated"
+  ]
+  set last_action "Vaccinate"
+end
+
+
+;; ============================================================================
+;; GUARD METHODS
+;; ============================================================================
+
+to patrol
+  if state = "Symptomatic" [
+    set current-status "off-duty"
+    stop
+  ]
+  if current-status = "off-duty" [ stop ]
+
+  let goal destination-patch target-location
+  if goal = nobody or distance goal < 0.5 [
+    ifelse assigned-post != nobody [
+      let anchor [entrance] of assigned-post
+      let r patrol-radius
+      let perimeter patches with [ walkable and zone = nobody and distance anchor <= r ]
+      set target-location ifelse-value (any? perimeter) [ one-of perimeter ] [ one-of corridor-patches ]
+    ] [
+      set target-location one-of corridor-patches
+    ]
+    set route []
+    set route_goal nobody
+  ]
+
+  let next-goal destination-patch target-location
+  if next-goal != nobody [
+    travel next-goal false
+  ]
+end
+
+to screen-and-redirect
+  if state = "Symptomatic" or current-status = "off-duty" or ticks < next_interaction [ stop ]
+
+  let candidates (citizens in-radius enforcement_radius) with [
+    current-status != "leaving" and
+    ticks >= next_interaction and
+    (tested_at < 0 or ticks - tested_at >= 60)
+  ]
+  if not any? candidates [ stop ]
+
+  let target min-one-of candidates [ distance myself ]
+  set current-status "screening"
+  set screening_target target
+
+  check-temperature target
+
+  let has-fever? ([test_result] of target = "Fever")
+  let unmasked? ([mask] of target = "none")
+
+  if has-fever? or unmasked? [
+    set entry_refusals entry_refusals + 1
+    set last_action "Redirect"
+
+    ask target [
+      set route []
+      set route_goal nobody
+      set next_interaction ticks + 15
+
+      ifelse has-fever? [
+        ;; TODO (Building phase): redirect feverish citizens to nearest open Hospital
+        set current-status "seeking-treatment"
+        set target-location one-of corridor-patches
+        set last_action "Blocked: Fever"
+      ] [
+        set current-status "seeking-meds"
+        set target-location one-of corridor-patches
+        set last_action "Blocked: No Mask"
+      ]
+    ]
+  ]
+
+  set next_interaction ticks + 15
+  set screening_target nobody
+  set current-status "patrolling"
+end
+
+
+;; ============================================================================
+;; BFS PATHFINDING, AVOIDANCE & HELPERS (KEPT FROM BASE MODEL)
+;; ============================================================================
+
+to-report humans
+  report (turtle-set citizens doctors guards)
+end
+
+to-report corridor-patches
+  report patches with [ walkable and zone = nobody and self != exit_patch and self != entrance_patch and self != bathroom_patch ]
+end
+
+to-report shopping-stores
+  report stores with [ store_capacity < store_capacity_limit ]
+end
+
+to-report destination-patch [destination]
+  if destination = nobody [ report nobody ]
+  if is-patch? destination [ report destination ]
+  if is-turtle? destination [ report [patch-here] of destination ]
+  report nobody
+end
+
+to-report breed-name
+  if breed = citizens [ report "Citizen" ]
+  if breed = doctors  [ report "Doctor" ]
+  if breed = guards   [ report "Guard" ]
+  report "Store"
+end
+
+to-report new-infections
+  report max list 0 (total_infections - initial-case-count)
+end
+
+to refresh-danger
+  ask patches [ set danger_radius 0 ]
+  ask humans with [ state = "Symptomatic" and test_result = "Fever" ] [
+    let source self
+    ask patches with [ distance source <= exposure-radius ] [
+      set danger_radius danger_radius + 1
+    ]
+  ]
+end
+
+to sync-location
+  set current_store [zone] of patch-here
+  set in_shop (current_store != nobody)
+  ask stores [ set store_capacity count citizens with [ current_store = myself ] ]
+end
+
+to travel [goal permit-exposure?]
+  if goal = nobody or distance goal < 0.05 [ stop ]
+  if route_goal != goal or empty? route [
+    set route_goal goal
+    set route find-route goal (not permit-exposure?)
+    if empty? route and not permit-exposure? [
+      set route find-route goal false
+      if not empty? route [
+        set failed_avoidance failed_avoidance + 1
+      ]
+    ]
+  ]
+  if empty? route [ stop ]
+
+  if not permit-exposure? and [danger_radius] of first route > 0 and [danger_radius] of patch-here = 0 [
+    let safe-route find-route goal true
+    ifelse empty? safe-route [
+      set failed_avoidance failed_avoidance + 1
+    ] [ set route safe-route ]
+  ]
+
+  let budget walking-speed
+  while [ budget > 0.000001 and not empty? route ] [
+    let next-cell first route
+    let stride min list budget (distance next-cell)
+    ifelse stride <= 0.000001 [ set route but-first route ] [
+      face next-cell
+      let landing patch-at-heading-and-distance heading stride
+      if landing = nobody [ set route [] stop ]
+      if not [walkable] of landing [ set route [] stop ]
+      if breed = doctors and [zone] of landing != assigned-post [ set route [] stop ]
+      let entering [zone] of landing
+      if breed = citizens and entering != nobody and entering != current_store [
+        if [store_capacity] of entering >= [store_capacity_limit] of entering [
+          refuse-entry entering
+          set route []
+          set route_goal nobody
+          stop
+        ]
+      ]
+      fd stride
+      set budget budget - stride
+      set is_moving true
+      set last_action "Move"
+      sync-location
+      if distance next-cell < 0.000001 [ set route but-first route ]
+    ]
+  ]
+end
+
+to refuse-entry [s]
+  set last_action "Entry Refused"
+  set entry_refusals entry_refusals + 1
+  if breed = citizens [
+    let alternatives shopping-stores with [ self != s ]
+    set target-location ifelse-value any? alternatives [ one-of alternatives ] [ one-of corridor-patches ]
+  ]
+end
+
+to-report find-route [goal avoid?]
+  if goal = patch-here [ report (list goal) ]
+  set search_number search_number + 1
+  let mark search_number
+  let origin patch-here
+  let person self
+  let allowed-store [zone] of goal
+  let origin-store current_store
+  let initially-unsafe [danger_radius] of origin > 0
+  ask origin [ set route_mark mark set route_parent nobody ]
+  let queue (list origin)
+  let cursor 0
+  let found? false
+  while [ cursor < length queue and not found? ] [
+    let cell item cursor queue
+    set cursor cursor + 1
+    let candidates sort [neighbors4] of cell
+    foreach candidates [ p ->
+      if [route_mark] of p != mark and [walkable] of p [
+        let store-ok? ([zone] of p = nobody or [zone] of p = origin-store or [zone] of p = allowed-store)
+        if [breed] of person = doctors [
+          set store-ok? ([zone] of p = [assigned-post] of person)
+        ]
+        let safe? (not avoid? or [danger_radius] of p = 0)
+        if initially-unsafe and [danger_radius] of p <= [danger_radius] of cell [ set safe? true ]
+        if store-ok? and safe? [
+          ask p [ set route_mark mark set route_parent cell ]
+          set queue lput p queue
+          if p = goal [ set found? true ]
+        ]
+      ]
+    ]
+  ]
+  if not found? [ report [] ]
+  let path []
+  let cell goal
+  while [ cell != origin ] [
+    set path fput cell path
+    set cell [route_parent] of cell
+  ]
+  report path
+end
+
+
+;; ============================================================================
+;; DISPLAY
+;; ============================================================================
+
+to refresh-display
+  ask humans [
+    ;; Base role colors when Healthy
+    if breed = citizens [ set color green ]
+    if breed = guards   [ set color cyan ]
+    if breed = doctors  [ set color yellow ]
+
+    ;; Health state overrides role color
+    if state = "Incubating"  [ set color orange ]
+    if state = "Symptomatic" [ set color red ]
+    if state = "Recovered"   [ set color blue ]
+
+    set label (ifelse-value
+      mask = "N95"      [ "N95" ]
+      mask = "surgical" [ "S" ]
+      mask = "cloth"    [ "C" ]
+      [ "" ]
+    )
+    set label-color ifelse-value in_shop [ white ] [ black ]
+  ]
+  ask stores [
+    set label (word store_name " " store_capacity "/" store_capacity_limit)
+    set color 105
+    let s self
+    ask patches with [ zone = s ] [ set pcolor 103 ]
+  ]
+end]]></code>
+  <widgets>
+    <view x="290" wrappingAllowedX="false" y="55" frameRate="30.0" minPycor="-16" height="434" showTickCounter="true" patchSize="13.0" fontSize="10" wrappingAllowedY="false" width="434" tickCounterLabel="seconds" maxPycor="16" updateMode="1" maxPxcor="16" minPxcor="-16"></view>
+    <button x="10" y="10" height="35" disableUntilTicks="false" forever="false" kind="Observer" width="135" display="Setup">setup</button>
+    <button x="155" y="10" height="35" disableUntilTicks="true" forever="true" kind="Observer" width="135" display="Go / Stop">go</button>
+    <button x="300" y="10" height="35" disableUntilTicks="true" forever="false" kind="Observer" width="135" display="One second">go</button>
+    <slider x="740" step="1" y="380" max="10" width="270" display="initial-store-capacity" height="50" min="5" direction="Horizontal" default="5.0" variable="initial-store-capacity" units="customers"></slider>
+    <slider x="10" step="1" y="55" max="200" width="270" display="citizen-population" height="50" min="0" direction="Horizontal" default="30.0" variable="citizen-population"></slider>
+    <slider x="10" step="1" y="100" max="30" width="270" display="guard-population" height="50" min="0" direction="Horizontal" default="3.0" variable="guard-population"></slider>
+    <slider x="10" step="1" y="145" max="4 * initial-store-capacity" width="270" display="doctor-population" height="50" min="0" direction="Horizontal" default="4.0" variable="doctor-population"></slider>
+    <slider x="10" step="1" y="190" max="citizen-population" width="270" display="initial-infected" height="50" min="0" direction="Horizontal" default="3.0" variable="initial-infected"></slider>
+    <slider x="10" step="1" y="250" max="100" width="270" display="citizen-mask-percent" height="50" min="0" direction="Horizontal" default="50.0" variable="citizen-mask-percent" units="%"></slider>
+    <slider x="740" step="0.5" y="100" max="6" width="270" display="radius-setting" height="50" min="2" direction="Horizontal" default="4.0" variable="radius-setting" units="m"></slider>
+    <slider x="740" step="1" y="145" max="80" width="270" display="base-transmission-percent" height="50" min="50" direction="Horizontal" default="65.0" variable="base-transmission-percent" units="%"></slider>
+    <slider x="740" step="0.1" y="290" max="1" width="270" display="movement-speed" height="50" min="0.1" direction="Horizontal" default="0.4" variable="movement-speed" units="m/sec"></slider>
+    <slider x="740" step="1" y="335" max="30" width="270" display="enforcement-radius-setting" height="50" min="10" direction="Horizontal" default="20.0" variable="enforcement-radius-setting" units="m"></slider>
+    <monitor x="10" precision="0" y="400" height="60" fontSize="10" width="125" display="Citizens present">count citizens</monitor>
+    <monitor x="145" precision="0" y="400" height="60" fontSize="10" width="125" display="New infections">new-infections</monitor>
+    <monitor x="10" precision="0" y="450" height="60" fontSize="10" width="125" display="Purchases">completed_shopping</monitor>
+    <monitor x="145" precision="0" y="450" height="60" fontSize="10" width="125" display="Departures">normal_departures + escorted_departures</monitor>
+    <monitor x="740" precision="0" y="435" height="60" fontSize="10" width="270" display="New citizen arrivals">citizen-arrivals</monitor>
+    <plot x="10" autoPlotX="true" yMax="35.0" autoPlotY="true" yAxis="New cases" y="550" xMin="0.0" height="150" legend="false" xMax="60.0" yMin="0.0" width="1000" xAxis="Seconds" display="New infections">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="New infections" color="-2674135" legend="false">
+        <setup></setup>
+        <update>plot new-infections</update>
+      </pen>
+    </plot>
+  </widgets>
+  <info>## UPDATED BEHAVIOR — 28 October 2026
+
+Open this model, choose slider settings, and press Setup before Go. Sliders are captured at Setup. One tick is one simulated second. Role colors and infection colors remain; the color-key and last-action panels were removed.
+
+Customers choose staffed stores with available customer capacity. Temporarily busy staff remain eligible for later service. Customers already in a store with no assigned staff leave without a purchase. If there are no staff anywhere, customers leave without a purchase; replacement arrivals still maintain the chosen population. These ordinary departures increase the departure counter but not purchases.
+
+Purchases require an available, unreserved staff member in the same shop within one metre. The nearest eligible staff member performs the sale.
+
+An interaction ends after 30 seconds without movement or an absolute deadline of max(120, ceiling(120 / movement-speed)) simulated seconds. The speed-scaled deadline permits slow travel, is preserved through delegation and screening steps, and releases reservations and blocks on expiry. Both parties receive the existing 15-second cooldown. This deadline applies before escorting; paired escorts keep their existing movement.
+
+Event and test histories and status-message logging have been removed. Current per-agent state (including test results and action state), aggregate counters, and the infection plot remain. There is no recovery/death phase. Staff remain in assigned stores and guards remain in the mall. Only customers count toward store capacity.
+
+This named model is standalone. The separate Viral Contagion.nlogox builder and source do not generate this variant.
+</info>
+  <turtleShapes>
+    <shape name="default" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="5"></point>
+        <point x="40" y="250"></point>
+        <point x="150" y="205"></point>
+        <point x="260" y="250"></point>
+      </polygon>
+    </shape>
+    <shape name="airplane" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="0"></point>
+        <point x="135" y="15"></point>
+        <point x="120" y="60"></point>
+        <point x="120" y="105"></point>
+        <point x="15" y="165"></point>
+        <point x="15" y="195"></point>
+        <point x="120" y="180"></point>
+        <point x="135" y="240"></point>
+        <point x="105" y="270"></point>
+        <point x="120" y="285"></point>
+        <point x="150" y="270"></point>
+        <point x="180" y="285"></point>
+        <point x="210" y="270"></point>
+        <point x="165" y="240"></point>
+        <point x="180" y="180"></point>
+        <point x="285" y="195"></point>
+        <point x="285" y="165"></point>
+        <point x="180" y="105"></point>
+        <point x="180" y="60"></point>
+        <point x="165" y="15"></point>
+      </polygon>
+    </shape>
+    <shape name="arrow" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="0"></point>
+        <point x="0" y="150"></point>
+        <point x="105" y="150"></point>
+        <point x="105" y="293"></point>
+        <point x="195" y="293"></point>
+        <point x="195" y="150"></point>
+        <point x="300" y="150"></point>
+      </polygon>
+    </shape>
+    <shape name="box" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="285"></point>
+        <point x="285" y="225"></point>
+        <point x="285" y="75"></point>
+        <point x="150" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="135"></point>
+        <point x="15" y="75"></point>
+        <point x="150" y="15"></point>
+        <point x="285" y="75"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="15" y="75"></point>
+        <point x="15" y="225"></point>
+        <point x="150" y="285"></point>
+        <point x="150" y="135"></point>
+      </polygon>
+      <line endX="150" startY="285" marked="false" color="255" endY="135" startX="150"></line>
+      <line endX="15" startY="135" marked="false" color="255" endY="75" startX="150"></line>
+      <line endX="285" startY="135" marked="false" color="255" endY="75" startX="150"></line>
+    </shape>
+    <shape name="bug" rotatable="true" editableColorIndex="0">
+      <circle x="96" y="182" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="110" y="127" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <circle x="110" y="75" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <line endX="80" startY="100" marked="true" color="-1920102913" endY="30" startX="150"></line>
+      <line endX="220" startY="100" marked="true" color="-1920102913" endY="30" startX="150"></line>
+    </shape>
+    <shape name="butterfly" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="165"></point>
+        <point x="209" y="199"></point>
+        <point x="225" y="225"></point>
+        <point x="225" y="255"></point>
+        <point x="195" y="270"></point>
+        <point x="165" y="255"></point>
+        <point x="150" y="240"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="165"></point>
+        <point x="89" y="198"></point>
+        <point x="75" y="225"></point>
+        <point x="75" y="255"></point>
+        <point x="105" y="270"></point>
+        <point x="135" y="255"></point>
+        <point x="150" y="240"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="139" y="148"></point>
+        <point x="100" y="105"></point>
+        <point x="55" y="90"></point>
+        <point x="25" y="90"></point>
+        <point x="10" y="105"></point>
+        <point x="10" y="135"></point>
+        <point x="25" y="180"></point>
+        <point x="40" y="195"></point>
+        <point x="85" y="194"></point>
+        <point x="139" y="163"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="162" y="150"></point>
+        <point x="200" y="105"></point>
+        <point x="245" y="90"></point>
+        <point x="275" y="90"></point>
+        <point x="290" y="105"></point>
+        <point x="290" y="135"></point>
+        <point x="275" y="180"></point>
+        <point x="260" y="195"></point>
+        <point x="215" y="195"></point>
+        <point x="162" y="165"></point>
+      </polygon>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="255"></point>
+        <point x="135" y="225"></point>
+        <point x="120" y="150"></point>
+        <point x="135" y="120"></point>
+        <point x="150" y="105"></point>
+        <point x="165" y="120"></point>
+        <point x="180" y="150"></point>
+        <point x="165" y="225"></point>
+      </polygon>
+      <circle x="135" y="90" marked="false" color="255" diameter="30" filled="true"></circle>
+      <line endX="195" startY="105" marked="false" color="255" endY="60" startX="150"></line>
+      <line endX="105" startY="105" marked="false" color="255" endY="60" startX="150"></line>
+    </shape>
+    <shape name="car" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="300" y="180"></point>
+        <point x="279" y="164"></point>
+        <point x="261" y="144"></point>
+        <point x="240" y="135"></point>
+        <point x="226" y="132"></point>
+        <point x="213" y="106"></point>
+        <point x="203" y="84"></point>
+        <point x="185" y="63"></point>
+        <point x="159" y="50"></point>
+        <point x="135" y="50"></point>
+        <point x="75" y="60"></point>
+        <point x="0" y="150"></point>
+        <point x="0" y="165"></point>
+        <point x="0" y="225"></point>
+        <point x="300" y="225"></point>
+        <point x="300" y="180"></point>
+      </polygon>
+      <circle x="180" y="180" marked="false" color="255" diameter="90" filled="true"></circle>
+      <circle x="30" y="180" marked="false" color="255" diameter="90" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="162" y="80"></point>
+        <point x="132" y="78"></point>
+        <point x="134" y="135"></point>
+        <point x="209" y="135"></point>
+        <point x="194" y="105"></point>
+        <point x="189" y="96"></point>
+        <point x="180" y="89"></point>
+      </polygon>
+      <circle x="47" y="195" marked="true" color="-1920102913" diameter="58" filled="true"></circle>
+      <circle x="195" y="195" marked="true" color="-1920102913" diameter="58" filled="true"></circle>
+    </shape>
+    <shape name="circle" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+    </shape>
+    <shape name="circle 2" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+    </shape>
+    <shape name="cow" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="200" y="193"></point>
+        <point x="197" y="249"></point>
+        <point x="179" y="249"></point>
+        <point x="177" y="196"></point>
+        <point x="166" y="187"></point>
+        <point x="140" y="189"></point>
+        <point x="93" y="191"></point>
+        <point x="78" y="179"></point>
+        <point x="72" y="211"></point>
+        <point x="49" y="209"></point>
+        <point x="48" y="181"></point>
+        <point x="37" y="149"></point>
+        <point x="25" y="120"></point>
+        <point x="25" y="89"></point>
+        <point x="45" y="72"></point>
+        <point x="103" y="84"></point>
+        <point x="179" y="75"></point>
+        <point x="198" y="76"></point>
+        <point x="252" y="64"></point>
+        <point x="272" y="81"></point>
+        <point x="293" y="103"></point>
+        <point x="285" y="121"></point>
+        <point x="255" y="121"></point>
+        <point x="242" y="118"></point>
+        <point x="224" y="167"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="73" y="210"></point>
+        <point x="86" y="251"></point>
+        <point x="62" y="249"></point>
+        <point x="48" y="208"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="25" y="114"></point>
+        <point x="16" y="195"></point>
+        <point x="9" y="204"></point>
+        <point x="23" y="213"></point>
+        <point x="25" y="200"></point>
+        <point x="39" y="123"></point>
+      </polygon>
+    </shape>
+    <shape name="cylinder" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+    </shape>
+    <shape name="dot" rotatable="false" editableColorIndex="0">
+      <circle x="90" y="90" marked="true" color="-1920102913" diameter="120" filled="true"></circle>
+    </shape>
+    <shape name="face happy" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="8" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="255"></point>
+        <point x="90" y="239"></point>
+        <point x="62" y="213"></point>
+        <point x="47" y="191"></point>
+        <point x="67" y="179"></point>
+        <point x="90" y="203"></point>
+        <point x="109" y="218"></point>
+        <point x="150" y="225"></point>
+        <point x="192" y="218"></point>
+        <point x="210" y="203"></point>
+        <point x="227" y="181"></point>
+        <point x="251" y="194"></point>
+        <point x="236" y="217"></point>
+        <point x="212" y="240"></point>
+      </polygon>
+    </shape>
+    <shape name="face neutral" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="7" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <rectangle endX="240" startY="195" marked="false" color="255" endY="225" startX="60" filled="true"></rectangle>
+    </shape>
+    <shape name="face sad" rotatable="false" editableColorIndex="0">
+      <circle x="8" y="8" marked="true" color="-1920102913" diameter="285" filled="true"></circle>
+      <circle x="60" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <circle x="180" y="75" marked="false" color="255" diameter="60" filled="true"></circle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="150" y="168"></point>
+        <point x="90" y="184"></point>
+        <point x="62" y="210"></point>
+        <point x="47" y="232"></point>
+        <point x="67" y="244"></point>
+        <point x="90" y="220"></point>
+        <point x="109" y="205"></point>
+        <point x="150" y="198"></point>
+        <point x="192" y="205"></point>
+        <point x="210" y="220"></point>
+        <point x="227" y="242"></point>
+        <point x="251" y="229"></point>
+        <point x="236" y="206"></point>
+        <point x="212" y="183"></point>
+      </polygon>
+    </shape>
+    <shape name="fish" rotatable="false" editableColorIndex="0">
+      <polygon color="-1" filled="true" marked="false">
+        <point x="44" y="131"></point>
+        <point x="21" y="87"></point>
+        <point x="15" y="86"></point>
+        <point x="0" y="120"></point>
+        <point x="15" y="150"></point>
+        <point x="0" y="180"></point>
+        <point x="13" y="214"></point>
+        <point x="20" y="212"></point>
+        <point x="45" y="166"></point>
+      </polygon>
+      <polygon color="-1" filled="true" marked="false">
+        <point x="135" y="195"></point>
+        <point x="119" y="235"></point>
+        <point x="95" y="218"></point>
+        <point x="76" y="210"></point>
+        <point x="46" y="204"></point>
+        <point x="60" y="165"></point>
+      </polygon>
+      <polygon color="-1" filled="true" marked="false">
+        <point x="75" y="45"></point>
+        <point x="83" y="77"></point>
+        <point x="71" y="103"></point>
+        <point x="86" y="114"></point>
+        <point x="166" y="78"></point>
+        <point x="135" y="60"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="30" y="136"></point>
+        <point x="151" y="77"></point>
+        <point x="226" y="81"></point>
+        <point x="280" y="119"></point>
+        <point x="292" y="146"></point>
+        <point x="292" y="160"></point>
+        <point x="287" y="170"></point>
+        <point x="270" y="195"></point>
+        <point x="195" y="210"></point>
+        <point x="151" y="212"></point>
+        <point x="30" y="166"></point>
+      </polygon>
+      <circle x="215" y="106" marked="false" color="255" diameter="30" filled="true"></circle>
+    </shape>
+    <shape name="flag" rotatable="false" editableColorIndex="0">
+      <rectangle endX="75" startY="15" marked="true" color="-1920102913" endY="300" startX="60" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="90" y="150"></point>
+        <point x="270" y="90"></point>
+        <point x="90" y="30"></point>
+      </polygon>
+      <line endX="90" startY="135" marked="true" color="-1920102913" endY="135" startX="75"></line>
+      <line endX="90" startY="45" marked="true" color="-1920102913" endY="45" startX="75"></line>
+    </shape>
+    <shape name="flower" rotatable="false" editableColorIndex="0">
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="135" y="120"></point>
+        <point x="165" y="165"></point>
+        <point x="180" y="210"></point>
+        <point x="180" y="240"></point>
+        <point x="150" y="300"></point>
+        <point x="165" y="300"></point>
+        <point x="195" y="240"></point>
+        <point x="195" y="195"></point>
+        <point x="165" y="135"></point>
+      </polygon>
+      <circle x="85" y="132" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="130" y="147" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="192" y="85" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="85" y="40" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="177" y="40" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="177" y="132" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="70" y="85" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="130" y="25" marked="true" color="-1920102913" diameter="38" filled="true"></circle>
+      <circle x="96" y="51" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="113" y="68" marked="false" color="255" diameter="74" filled="true"></circle>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="189" y="233"></point>
+        <point x="219" y="188"></point>
+        <point x="249" y="173"></point>
+        <point x="279" y="188"></point>
+        <point x="234" y="218"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="180" y="255"></point>
+        <point x="150" y="210"></point>
+        <point x="105" y="210"></point>
+        <point x="75" y="240"></point>
+        <point x="135" y="240"></point>
+      </polygon>
+    </shape>
+    <shape name="house" rotatable="false" editableColorIndex="0">
+      <rectangle endX="255" startY="120" marked="true" color="-1920102913" endY="285" startX="45" filled="true"></rectangle>
+      <rectangle endX="180" startY="210" marked="false" color="255" endY="285" startX="120" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="15" y="120"></point>
+        <point x="150" y="15"></point>
+        <point x="285" y="120"></point>
+      </polygon>
+      <line endX="270" startY="120" marked="false" color="255" endY="120" startX="30"></line>
+    </shape>
+    <shape name="leaf" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="210"></point>
+        <point x="135" y="195"></point>
+        <point x="120" y="210"></point>
+        <point x="60" y="210"></point>
+        <point x="30" y="195"></point>
+        <point x="60" y="180"></point>
+        <point x="60" y="165"></point>
+        <point x="15" y="135"></point>
+        <point x="30" y="120"></point>
+        <point x="15" y="105"></point>
+        <point x="40" y="104"></point>
+        <point x="45" y="90"></point>
+        <point x="60" y="90"></point>
+        <point x="90" y="105"></point>
+        <point x="105" y="120"></point>
+        <point x="120" y="120"></point>
+        <point x="105" y="60"></point>
+        <point x="120" y="60"></point>
+        <point x="135" y="30"></point>
+        <point x="150" y="15"></point>
+        <point x="165" y="30"></point>
+        <point x="180" y="60"></point>
+        <point x="195" y="60"></point>
+        <point x="180" y="120"></point>
+        <point x="195" y="120"></point>
+        <point x="210" y="105"></point>
+        <point x="240" y="90"></point>
+        <point x="255" y="90"></point>
+        <point x="263" y="104"></point>
+        <point x="285" y="105"></point>
+        <point x="270" y="120"></point>
+        <point x="285" y="135"></point>
+        <point x="240" y="165"></point>
+        <point x="240" y="180"></point>
+        <point x="270" y="195"></point>
+        <point x="240" y="210"></point>
+        <point x="180" y="210"></point>
+        <point x="165" y="195"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="195"></point>
+        <point x="135" y="240"></point>
+        <point x="120" y="255"></point>
+        <point x="105" y="255"></point>
+        <point x="105" y="285"></point>
+        <point x="135" y="285"></point>
+        <point x="165" y="240"></point>
+        <point x="165" y="195"></point>
+      </polygon>
+    </shape>
+    <shape name="line" rotatable="true" editableColorIndex="0">
+      <line endX="150" startY="0" marked="true" color="-1920102913" endY="300" startX="150"></line>
+    </shape>
+    <shape name="line half" rotatable="true" editableColorIndex="0">
+      <line endX="150" startY="0" marked="true" color="-1920102913" endY="150" startX="150"></line>
+    </shape>
+    <shape name="pentagon" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="15"></point>
+        <point x="15" y="120"></point>
+        <point x="60" y="285"></point>
+        <point x="240" y="285"></point>
+        <point x="285" y="120"></point>
+      </polygon>
+    </shape>
+    <shape name="person" rotatable="false" editableColorIndex="0">
+      <circle x="110" y="5" marked="true" color="-1920102913" diameter="80" filled="true"></circle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="105" y="90"></point>
+        <point x="120" y="195"></point>
+        <point x="90" y="285"></point>
+        <point x="105" y="300"></point>
+        <point x="135" y="300"></point>
+        <point x="150" y="225"></point>
+        <point x="165" y="300"></point>
+        <point x="195" y="300"></point>
+        <point x="210" y="285"></point>
+        <point x="180" y="195"></point>
+        <point x="195" y="90"></point>
+      </polygon>
+      <rectangle endX="172" startY="79" marked="true" color="-1920102913" endY="94" startX="127" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="195" y="90"></point>
+        <point x="240" y="150"></point>
+        <point x="225" y="180"></point>
+        <point x="165" y="105"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="105" y="90"></point>
+        <point x="60" y="150"></point>
+        <point x="75" y="180"></point>
+        <point x="135" y="105"></point>
+      </polygon>
+    </shape>
+    <shape name="plant" rotatable="false" editableColorIndex="0">
+      <rectangle endX="165" startY="90" marked="true" color="-1920102913" endY="300" startX="135" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="255"></point>
+        <point x="90" y="210"></point>
+        <point x="45" y="195"></point>
+        <point x="75" y="255"></point>
+        <point x="135" y="285"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="255"></point>
+        <point x="210" y="210"></point>
+        <point x="255" y="195"></point>
+        <point x="225" y="255"></point>
+        <point x="165" y="285"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="180"></point>
+        <point x="90" y="135"></point>
+        <point x="45" y="120"></point>
+        <point x="75" y="180"></point>
+        <point x="135" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="180"></point>
+        <point x="165" y="210"></point>
+        <point x="225" y="180"></point>
+        <point x="255" y="120"></point>
+        <point x="210" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="105"></point>
+        <point x="90" y="60"></point>
+        <point x="45" y="45"></point>
+        <point x="75" y="105"></point>
+        <point x="135" y="135"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="165" y="105"></point>
+        <point x="165" y="135"></point>
+        <point x="225" y="105"></point>
+        <point x="255" y="45"></point>
+        <point x="210" y="60"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="135" y="90"></point>
+        <point x="120" y="45"></point>
+        <point x="150" y="15"></point>
+        <point x="180" y="45"></point>
+        <point x="165" y="90"></point>
+      </polygon>
+    </shape>
+    <shape name="sheep" rotatable="false" editableColorIndex="15">
+      <circle x="203" y="65" marked="true" color="-1" diameter="88" filled="true"></circle>
+      <circle x="70" y="65" marked="true" color="-1" diameter="162" filled="true"></circle>
+      <circle x="150" y="105" marked="true" color="-1" diameter="120" filled="true"></circle>
+      <polygon color="-1920102913" filled="true" marked="false">
+        <point x="218" y="120"></point>
+        <point x="240" y="165"></point>
+        <point x="255" y="165"></point>
+        <point x="278" y="120"></point>
+      </polygon>
+      <circle x="214" y="72" marked="false" color="-1920102913" diameter="67" filled="true"></circle>
+      <rectangle endX="179" startY="223" marked="true" color="-1" endY="298" startX="164" filled="true"></rectangle>
+      <polygon color="-1" filled="true" marked="true">
+        <point x="45" y="285"></point>
+        <point x="30" y="285"></point>
+        <point x="30" y="240"></point>
+        <point x="15" y="195"></point>
+        <point x="45" y="210"></point>
+      </polygon>
+      <circle x="3" y="83" marked="true" color="-1" diameter="150" filled="true"></circle>
+      <rectangle endX="80" startY="221" marked="true" color="-1" endY="296" startX="65" filled="true"></rectangle>
+      <polygon color="-1" filled="true" marked="true">
+        <point x="195" y="285"></point>
+        <point x="210" y="285"></point>
+        <point x="210" y="240"></point>
+        <point x="240" y="210"></point>
+        <point x="195" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="false">
+        <point x="276" y="85"></point>
+        <point x="285" y="105"></point>
+        <point x="302" y="99"></point>
+        <point x="294" y="83"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="false">
+        <point x="219" y="85"></point>
+        <point x="210" y="105"></point>
+        <point x="193" y="99"></point>
+        <point x="201" y="83"></point>
+      </polygon>
+    </shape>
+    <shape name="square" rotatable="false" editableColorIndex="0">
+      <rectangle endX="270" startY="30" marked="true" color="-1920102913" endY="270" startX="30" filled="true"></rectangle>
+    </shape>
+    <shape name="square 2" rotatable="false" editableColorIndex="0">
+      <rectangle endX="270" startY="30" marked="true" color="-1920102913" endY="270" startX="30" filled="true"></rectangle>
+      <rectangle endX="240" startY="60" marked="false" color="255" endY="240" startX="60" filled="true"></rectangle>
+    </shape>
+    <shape name="star" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="151" y="1"></point>
+        <point x="185" y="108"></point>
+        <point x="298" y="108"></point>
+        <point x="207" y="175"></point>
+        <point x="242" y="282"></point>
+        <point x="151" y="216"></point>
+        <point x="59" y="282"></point>
+        <point x="94" y="175"></point>
+        <point x="3" y="108"></point>
+        <point x="116" y="108"></point>
+      </polygon>
+    </shape>
+    <shape name="target" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+      <circle x="60" y="60" marked="true" color="-1920102913" diameter="180" filled="true"></circle>
+      <circle x="90" y="90" marked="false" color="255" diameter="120" filled="true"></circle>
+      <circle x="120" y="120" marked="true" color="-1920102913" diameter="60" filled="true"></circle>
+    </shape>
+    <shape name="tree" rotatable="false" editableColorIndex="0">
+      <circle x="118" y="3" marked="true" color="-1920102913" diameter="94" filled="true"></circle>
+      <rectangle endX="180" startY="195" marked="false" color="-1653716737" endY="300" startX="120" filled="true"></rectangle>
+      <circle x="65" y="21" marked="true" color="-1920102913" diameter="108" filled="true"></circle>
+      <circle x="116" y="41" marked="true" color="-1920102913" diameter="127" filled="true"></circle>
+      <circle x="45" y="90" marked="true" color="-1920102913" diameter="120" filled="true"></circle>
+      <circle x="104" y="74" marked="true" color="-1920102913" diameter="152" filled="true"></circle>
+    </shape>
+    <shape name="triangle" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="30"></point>
+        <point x="15" y="255"></point>
+        <point x="285" y="255"></point>
+      </polygon>
+    </shape>
+    <shape name="triangle 2" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="30"></point>
+        <point x="15" y="255"></point>
+        <point x="285" y="255"></point>
+      </polygon>
+      <polygon color="255" filled="true" marked="false">
+        <point x="151" y="99"></point>
+        <point x="225" y="223"></point>
+        <point x="75" y="224"></point>
+      </polygon>
+    </shape>
+    <shape name="truck" rotatable="false" editableColorIndex="0">
+      <rectangle endX="195" startY="45" marked="true" color="-1920102913" endY="187" startX="4" filled="true"></rectangle>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="296" y="193"></point>
+        <point x="296" y="150"></point>
+        <point x="259" y="134"></point>
+        <point x="244" y="104"></point>
+        <point x="208" y="104"></point>
+        <point x="207" y="194"></point>
+      </polygon>
+      <rectangle endX="195" startY="60" marked="false" color="-1" endY="105" startX="195" filled="true"></rectangle>
+      <polygon color="255" filled="true" marked="false">
+        <point x="238" y="112"></point>
+        <point x="252" y="141"></point>
+        <point x="219" y="141"></point>
+        <point x="218" y="112"></point>
+      </polygon>
+      <circle x="234" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <rectangle endX="214" startY="185" marked="true" color="-1920102913" endY="194" startX="181" filled="true"></rectangle>
+      <circle x="144" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <circle x="24" y="174" marked="false" color="255" diameter="42" filled="true"></circle>
+      <circle x="24" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+      <circle x="144" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+      <circle x="234" y="174" marked="true" color="-1920102913" diameter="42" filled="false"></circle>
+    </shape>
+    <shape name="turtle" rotatable="true" editableColorIndex="0">
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="215" y="204"></point>
+        <point x="240" y="233"></point>
+        <point x="246" y="254"></point>
+        <point x="228" y="266"></point>
+        <point x="215" y="252"></point>
+        <point x="193" y="210"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="195" y="90"></point>
+        <point x="225" y="75"></point>
+        <point x="245" y="75"></point>
+        <point x="260" y="89"></point>
+        <point x="269" y="108"></point>
+        <point x="261" y="124"></point>
+        <point x="240" y="105"></point>
+        <point x="225" y="105"></point>
+        <point x="210" y="105"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="105" y="90"></point>
+        <point x="75" y="75"></point>
+        <point x="55" y="75"></point>
+        <point x="40" y="89"></point>
+        <point x="31" y="108"></point>
+        <point x="39" y="124"></point>
+        <point x="60" y="105"></point>
+        <point x="75" y="105"></point>
+        <point x="90" y="105"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="132" y="85"></point>
+        <point x="134" y="64"></point>
+        <point x="107" y="51"></point>
+        <point x="108" y="17"></point>
+        <point x="150" y="2"></point>
+        <point x="192" y="18"></point>
+        <point x="192" y="52"></point>
+        <point x="169" y="65"></point>
+        <point x="172" y="87"></point>
+      </polygon>
+      <polygon color="1504722175" filled="true" marked="false">
+        <point x="85" y="204"></point>
+        <point x="60" y="233"></point>
+        <point x="54" y="254"></point>
+        <point x="72" y="266"></point>
+        <point x="85" y="252"></point>
+        <point x="107" y="210"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="119" y="75"></point>
+        <point x="179" y="75"></point>
+        <point x="209" y="101"></point>
+        <point x="224" y="135"></point>
+        <point x="220" y="225"></point>
+        <point x="175" y="261"></point>
+        <point x="128" y="261"></point>
+        <point x="81" y="224"></point>
+        <point x="74" y="135"></point>
+        <point x="88" y="99"></point>
+      </polygon>
+    </shape>
+    <shape name="wheel" rotatable="false" editableColorIndex="0">
+      <circle x="3" y="3" marked="true" color="-1920102913" diameter="294" filled="true"></circle>
+      <circle x="30" y="30" marked="false" color="255" diameter="240" filled="true"></circle>
+      <line endX="150" startY="285" marked="true" color="-1920102913" endY="15" startX="150"></line>
+      <line endX="285" startY="150" marked="true" color="-1920102913" endY="150" startX="15"></line>
+      <circle x="120" y="120" marked="true" color="-1920102913" diameter="60" filled="true"></circle>
+      <line endX="79" startY="40" marked="true" color="-1920102913" endY="269" startX="216"></line>
+      <line endX="269" startY="84" marked="true" color="-1920102913" endY="221" startX="40"></line>
+      <line endX="269" startY="216" marked="true" color="-1920102913" endY="79" startX="40"></line>
+      <line endX="221" startY="40" marked="true" color="-1920102913" endY="269" startX="84"></line>
+    </shape>
+    <shape name="wolf" rotatable="false" editableColorIndex="0">
+      <polygon color="255" filled="true" marked="false">
+        <point x="253" y="133"></point>
+        <point x="245" y="131"></point>
+        <point x="245" y="133"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="2" y="194"></point>
+        <point x="13" y="197"></point>
+        <point x="30" y="191"></point>
+        <point x="38" y="193"></point>
+        <point x="38" y="205"></point>
+        <point x="20" y="226"></point>
+        <point x="20" y="257"></point>
+        <point x="27" y="265"></point>
+        <point x="38" y="266"></point>
+        <point x="40" y="260"></point>
+        <point x="31" y="253"></point>
+        <point x="31" y="230"></point>
+        <point x="60" y="206"></point>
+        <point x="68" y="198"></point>
+        <point x="75" y="209"></point>
+        <point x="66" y="228"></point>
+        <point x="65" y="243"></point>
+        <point x="82" y="261"></point>
+        <point x="84" y="268"></point>
+        <point x="100" y="267"></point>
+        <point x="103" y="261"></point>
+        <point x="77" y="239"></point>
+        <point x="79" y="231"></point>
+        <point x="100" y="207"></point>
+        <point x="98" y="196"></point>
+        <point x="119" y="201"></point>
+        <point x="143" y="202"></point>
+        <point x="160" y="195"></point>
+        <point x="166" y="210"></point>
+        <point x="172" y="213"></point>
+        <point x="173" y="238"></point>
+        <point x="167" y="251"></point>
+        <point x="160" y="248"></point>
+        <point x="154" y="265"></point>
+        <point x="169" y="264"></point>
+        <point x="178" y="247"></point>
+        <point x="186" y="240"></point>
+        <point x="198" y="260"></point>
+        <point x="200" y="271"></point>
+        <point x="217" y="271"></point>
+        <point x="219" y="262"></point>
+        <point x="207" y="258"></point>
+        <point x="195" y="230"></point>
+        <point x="192" y="198"></point>
+        <point x="210" y="184"></point>
+        <point x="227" y="164"></point>
+        <point x="242" y="144"></point>
+        <point x="259" y="145"></point>
+        <point x="284" y="151"></point>
+        <point x="277" y="141"></point>
+        <point x="293" y="140"></point>
+        <point x="299" y="134"></point>
+        <point x="297" y="127"></point>
+        <point x="273" y="119"></point>
+        <point x="270" y="105"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="-1" y="195"></point>
+        <point x="14" y="180"></point>
+        <point x="36" y="166"></point>
+        <point x="40" y="153"></point>
+        <point x="53" y="140"></point>
+        <point x="82" y="131"></point>
+        <point x="134" y="133"></point>
+        <point x="159" y="126"></point>
+        <point x="188" y="115"></point>
+        <point x="227" y="108"></point>
+        <point x="236" y="102"></point>
+        <point x="238" y="98"></point>
+        <point x="268" y="86"></point>
+        <point x="269" y="92"></point>
+        <point x="281" y="87"></point>
+        <point x="269" y="103"></point>
+        <point x="269" y="113"></point>
+      </polygon>
+    </shape>
+    <shape name="x" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="270" y="75"></point>
+        <point x="225" y="30"></point>
+        <point x="30" y="225"></point>
+        <point x="75" y="270"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="30" y="75"></point>
+        <point x="75" y="30"></point>
+        <point x="270" y="225"></point>
+        <point x="225" y="270"></point>
+      </polygon>
+    </shape>
+  </turtleShapes>
+  <linkShapes>
+    <shape name="default" curviness="0.0">
+      <lines>
+        <line x="-0.2" visible="false">
+          <dash value="0.0"></dash>
+          <dash value="1.0"></dash>
+        </line>
+        <line x="0.0" visible="true">
+          <dash value="1.0"></dash>
+          <dash value="0.0"></dash>
+        </line>
+        <line x="0.2" visible="false">
+          <dash value="0.0"></dash>
+          <dash value="1.0"></dash>
+        </line>
+      </lines>
+      <indicator>
+        <shape name="link direction" rotatable="true" editableColorIndex="0">
+          <line endX="90" startY="150" marked="true" color="-1920102913" endY="180" startX="150"></line>
+          <line endX="210" startY="150" marked="true" color="-1920102913" endY="180" startX="150"></line>
+        </shape>
+      </indicator>
+    </shape>
+  </linkShapes>
+  <previewCommands>setup repeat 75 [ go ]</previewCommands>
+</model>
