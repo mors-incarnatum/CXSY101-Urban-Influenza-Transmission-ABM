@@ -278,7 +278,7 @@ to spawn-locations
         create-hospitals 1 [
           setxy item 0 coords item 1 coords
           set shape "house"
-          set color red
+          set color clinic-color
           set size 3
           set name place-name
           set capacity 50
@@ -296,7 +296,7 @@ to spawn-locations
         create-pharmacies 1 [
           setxy item 0 coords item 1 coords
           set shape "box"
-          set color cyan
+          set color pharmacy-color
           set size 2.5
           set name place-name
           set capacity 15
@@ -315,7 +315,7 @@ to spawn-locations
         create-stores 1 [
           setxy item 0 coords item 1 coords
           set shape "square"
-          set color yellow
+          set color market-color
           set size 2
           set name place-name
           set capacity 30
@@ -1100,18 +1100,58 @@ end
 ;; DISPLAY
 ;; ============================================================================
 
+;; Colour palette (RGB) — the Interface legend uses the same values
+to-report healthy-color     report [120 255 120] end
+to-report incubating-color  report [255 170 40]  end
+to-report symptomatic-color report [255 60 60]   end
+to-report recovered-color   report [90 180 255]  end
+to-report doctor-color      report [255 255 90]  end
+to-report guard-color       report [255 110 255] end
+to-report citizen-color     report [235 235 235] end
+to-report clinic-color      report [150 30 30]   end
+to-report pharmacy-color    report [20 110 120]  end
+to-report market-color      report [140 110 20]  end
+to-report mask-color [m]
+  report (ifelse-value
+    m = "N95"      [ [255 255 255] ]
+    m = "surgical" [ [90 180 255] ]
+    m = "cloth"    [ [255 200 120] ]
+    [ [130 130 130] ]
+  )
+end
+
 to refresh-display
   ask humans [
-    if breed = citizens [ set color green ]
-    if breed = guards   [ set color cyan ]
-    if breed = doctors  [ set color yellow ]
-
-    if state = "Incubating"  [ set color orange ]
-    if state = "Symptomatic" [ set color red ]
-    if state = "Recovered"   [ set color blue ]
+    (ifelse
+      color-by = "mask" [
+        set color mask-color mask
+      ]
+      color-by = "role" [
+        set color (ifelse-value breed = doctors [ doctor-color ] breed = guards [ guard-color ] [ citizen-color ])
+      ]
+      [
+        ;; disease state; healthy staff keep their role colour
+        set color (ifelse-value
+          state = "Incubating"  [ incubating-color ]
+          state = "Symptomatic" [ symptomatic-color ]
+          state = "Recovered"   [ recovered-color ]
+          breed = doctors       [ doctor-color ]
+          breed = guards        [ guard-color ]
+          [ healthy-color ])
+      ]
+    )
 
     ;; People at home are indoors and hidden from the street view
     set hidden? at-home?
+    set label ""
+  ]
+
+  ;; The agent being watched gets a text label with its role, state and mask
+  if is-turtle? subject [
+    ask subject [
+      set label (word breed-name ", " state ", mask: " mask)
+      set label-color white
+    ]
   ]
 
   if show-infection-map? and (not map-on? or ticks mod 6 = 0) [
@@ -1124,6 +1164,39 @@ to refresh-display
     ask patches with [ walkable ] [ set pcolor gray - 3 ]
     set map-on? false
   ]
+end
+
+to-report breed-name
+  report (ifelse-value breed = doctors [ "Doctor" ] breed = guards [ "Guard" ] [ "Citizen" ])
+end
+
+;; Spotlight helpers for the Interface buttons
+to watch-guard
+  ifelse any? guards with [ current-status != "off-duty" ]
+    [ watch one-of guards with [ current-status != "off-duty" ] ]
+    [ user-message "No guard is on duty." ]
+  refresh-display
+end
+
+to watch-sick-person
+  let candidates citizens with [ infected? and not at-home? ]
+  ifelse any? candidates
+    [ watch one-of candidates ]
+    [ user-message "No infected person is outside right now. Try again during the day." ]
+  refresh-display
+end
+
+to watch-citizen
+  let candidates citizens with [ not at-home? ]
+  ifelse any? candidates
+    [ watch one-of candidates ]
+    [ user-message "Everyone is at home right now. Try again during the day." ]
+  refresh-display
+end
+
+to stop-watching
+  if is-turtle? subject [ ask subject [ set label "" ] ]
+  reset-perspective
 end
 ]]></code>
   <widgets>
@@ -1161,19 +1234,19 @@ end
     <plot x="10" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="Agents" y="670" height="200" legend="true" xMax="240.0" yMin="0.0" width="590" xAxis="Hours" display="Disease states" xMin="0.0">
       <setup></setup>
       <update></update>
-      <pen interval="1.0" mode="0" display="Healthy" color="-10899396" legend="true">
+      <pen interval="1.0" mode="0" display="Healthy" color="-8847496" legend="true">
         <setup></setup>
         <update>plot count humans with [ state = "Healthy" ]</update>
       </pen>
-      <pen interval="1.0" mode="0" display="Incubating" color="-955883" legend="true">
+      <pen interval="1.0" mode="0" display="Incubating" color="-21976" legend="true">
         <setup></setup>
         <update>plot count humans with [ state = "Incubating" ]</update>
       </pen>
-      <pen interval="1.0" mode="0" display="Symptomatic" color="-2674135" legend="true">
+      <pen interval="1.0" mode="0" display="Symptomatic" color="-50116" legend="true">
         <setup></setup>
         <update>plot count humans with [ state = "Symptomatic" ]</update>
       </pen>
-      <pen interval="1.0" mode="0" display="Recovered" color="-13345367" legend="true">
+      <pen interval="1.0" mode="0" display="Recovered" color="-10832641" legend="true">
         <setup></setup>
         <update>plot count humans with [ state = "Recovered" ]</update>
       </pen>
@@ -1186,6 +1259,41 @@ end
         <update>plot current-prevalence</update>
       </pen>
     </plot>
+    <chooser x="1210" y="10" height="60" variable="color-by" current="0" width="230" display="color-by">
+      <choice type="string" value="disease state"></choice>
+      <choice type="string" value="mask"></choice>
+      <choice type="string" value="role"></choice>
+    </chooser>
+    <button x="1210" y="75" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a guard">watch-guard</button>
+    <button x="1327" y="75" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a sick person">watch-sick-person</button>
+    <button x="1210" y="110" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a citizen">watch-citizen</button>
+    <button x="1327" y="110" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Stop watching">stop-watching</button>
+    <note x="1210" y="150" backgroundDark="-13816531" fontSize="13" width="230" markdown="false" height="22" textColorDark="-1315861" textColorLight="-1315861" backgroundLight="-13816531">LEGEND</note>
+    <note x="1210" y="172" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">People (color-by = disease state)</note>
+    <note x="1210" y="192" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8847496" textColorLight="-8847496" backgroundLight="-13816531">● Healthy citizen</note>
+    <note x="1210" y="212" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-21976" textColorLight="-21976" backgroundLight="-13816531">● Incubating (infectious, no fever yet)</note>
+    <note x="1210" y="232" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-50116" textColorLight="-50116" backgroundLight="-13816531">● Symptomatic (fever)</note>
+    <note x="1210" y="252" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" textColorLight="-10832641" backgroundLight="-13816531">● Recovered</note>
+    <note x="1210" y="272" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" textColorLight="-166" backgroundLight="-13816531">● Doctor (when healthy)</note>
+    <note x="1210" y="292" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" textColorLight="-37121" backgroundLight="-13816531">● Guard (when healthy)</note>
+    <note x="1210" y="318" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">color-by = mask</note>
+    <note x="1210" y="338" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8224126" textColorLight="-8224126" backgroundLight="-13816531">● No mask</note>
+    <note x="1210" y="358" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14216" textColorLight="-14216" backgroundLight="-13816531">● Cloth mask</note>
+    <note x="1210" y="378" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" textColorLight="-10832641" backgroundLight="-13816531">● Surgical mask</note>
+    <note x="1210" y="398" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1" textColorLight="-1" backgroundLight="-13816531">● N95 mask</note>
+    <note x="1210" y="424" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">color-by = role</note>
+    <note x="1210" y="444" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1315861" textColorLight="-1315861" backgroundLight="-13816531">● Citizen</note>
+    <note x="1210" y="464" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" textColorLight="-166" backgroundLight="-13816531">● Doctor</note>
+    <note x="1210" y="484" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" textColorLight="-37121" backgroundLight="-13816531">● Guard</note>
+    <note x="1210" y="510" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Buildings</note>
+    <note x="1210" y="530" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-3654596" textColorLight="-3654596" backgroundLight="-13816531">⌂ Clinic / hospital (house)</note>
+    <note x="1210" y="550" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14112076" textColorLight="-14112076" backgroundLight="-13816531">■ Pharmacy (box)</note>
+    <note x="1210" y="570" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4286936" textColorLight="-4286936" backgroundLight="-13816531">■ Market (square)</note>
+    <note x="1210" y="596" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Map</note>
+    <note x="1210" y="616" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-6250336" textColorLight="-6250336" backgroundLight="-13816531">━ Road (agents walk here)</note>
+    <note x="1210" y="636" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-42406" textColorLight="-42406" backgroundLight="-13816531">Red roads = infections (map switch on)</note>
+    <note x="1210" y="656" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">People at home are hidden.</note>
+    <note x="1210" y="676" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Watched agent shows a text label.</note>
   </widgets>
   <info>## WHAT IS IT?
 
