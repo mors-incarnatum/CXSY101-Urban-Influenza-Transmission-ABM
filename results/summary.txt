@@ -1,0 +1,12 @@
+V0 zero-infected: [('0', '0', '0')]
+scenario                     n   peak% mean±sd     attack% mean±sd   peak-day   areas  top-area-share  extinct<2%
+S0-baseline                  30  15.24 ± 5.79   17.35 ± 6.42     7.9     8.0   82.5   2
+S1-low-mobility              30   1.89 ± 1.33    2.51 ± 2.33     5.3     2.8   75.9   18
+S2-combined-interventions    30   1.39 ± 0.59    1.60 ± 0.89     3.8     2.6   75.8   23
+S3-limited-eligibility       30   2.29 ± 1.80    2.94 ± 2.61     5.0     2.6   80.9   17
+
+H1 baseline vs low mobility: diff = +13.35 pp (needs >= 1 pp), p = 1.08e-13
+H2 combined vs baseline: change = -90.9% (needs <= -10%), p = 8.53e-14
+H3 limited vs baseline eligibility (both combined): diff = +0.89 pp (needs >= +1 pp), p = 0.0143
+
+S0 most-infected area (count of runs): [('San Andres', 26), ('Pio del Pilar', 2), ('Bel-Air', 1), ('Kayamanan A', 1)]

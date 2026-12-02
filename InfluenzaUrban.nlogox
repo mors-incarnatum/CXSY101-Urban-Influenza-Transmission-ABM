@@ -1,199 +1,420 @@
 <?xml version="1.0" encoding="utf-8"?>
 <model version="NetLogo 7.0.4" snapToGrid="true">
-  <code><![CDATA[;; Urban Influenza A ABM — Phase 1 Person Agents Refactor (Placeholder 4-Box Grid)
+  <code><![CDATA[;; Urban Influenza A ABM — GIS phase (Makati road network + OSM hospitals, pharmacies, markets)
+;; Merges the Testing.nlogox GIS/location layer into the InfluenzaUrban person-agent model.
+;; 1 tick = 1 simulated hour. Tick 0 = 06:00 on day 1. One patch is roughly 40 m.
 
-breed [ citizens citizen ]
-breed [ doctors doctor ]
-breed [ guards guard ]
-breed [ stores store ]         ; Temporary 4-box placeholder buildings until Building phase
-
-turtles-own [
-  ;; === Core Flu & Person Attributes ===
-  age-group                    ; "young", "adult", "senior"
-  medical-conditions           ; "none", "allergy", "high-risk"
-  immunity-status              ; "none", "vaccinated", "natural"
-  mask                         ; "none", "cloth", "surgical", "N95"
-  has-ppe?                     ; true, false (extra barrier e.g. face shield / full PPE)
-  state                        ; "Healthy", "Incubating", "Symptomatic", "Recovered"
-  temperature                  ; 36.5 - 37.2 (Normal), 37.8+ (Fever)
-  infection-timer              ; starts at 0, increments each tick while infected
-  has-meds?                    ; true, false
-  target-location              ; location agent / patch or nobody
-  current-status               ; "wandering", "seeking-meds", "seeking-treatment", "isolating",
-                               ; "leaving", "on-duty", "treating", "patrolling", "screening", "off-duty"
-  assigned-post                ; assigned building for doctors & guards (or nobody)
-
-  ;; === Kept from Original Movement & Tracking Engine ===
-  is_moving in_shop current_store
-  test_result tested_at
-  route route_goal last_action next_interaction
-]
-
-doctors-own [
-  patients-treated             ; tracks hospital consultation workload
-]
-
-guards-own [
-  enforcement_radius           ; scan distance around guard
-  patrol-radius                ; how far around assigned-post they patrol
-  screening_target             ; current citizen being checked
-]
-
-stores-own [
-  store_name store_capacity store_capacity_limit entrance
-]
-
-patches-own [
-  walkable zone route_mark route_parent danger_radius
-]
+extensions [ gis ]
 
 globals [
-  ;; Monitors & BFS engine
-  exit_patch entrance_patch bathroom_patch search_number ready?
-  total_infections completed_shopping normal_departures
-  escorted_departures entry_refusals failed_avoidance
-  walking-speed initial-case-count citizen-arrivals
+  ;; GIS datasets
+  roads-dataset
+  points-dataset
+  places-dataset
 
-  ;; Turnover & Flu Parameters
-  enable-turnover?
-  citizen-target
-  arrival-mask-percent
+  ;; Restock settings (set enable-restock? false to test strict scarcity)
+  enable-restock?
+  restock-interval
+
+  ;; Road routing: one distance field per location, stored in patch variable DISTS
+  location-list                ; sorted list of locations; position = field-index
+
+  ;; Areas (barangay / neighbourhood points from places.shp, Voronoi-assigned to road patches)
+  area-names
+  area-populations
+  area-patch-sets
+  infections-by-area           ; new infections per area (list aligned with area-names)
+
+  ;; Counters
+  total_infections
+  completed_shopping
+  entry_refusals
+  initial-case-count
+
+  ;; Flu parameters
   base-infection-prob
   exposure-radius
   incubation-ticks
   recovery-ticks
   med-recovery-boost
+
+  ;; Outputs
+  peak-prevalence              ; highest % of humans infected (Incubating + Symptomatic) at one time
+  peak-tick
+  map-on?
+]
+
+;; Location breeds (from Testing.nlogox)
+breed [ hospitals hospital ]
+breed [ pharmacies pharmacy ]
+breed [ stores store ]
+
+;; Person breeds (from InfluenzaUrban.nlogox)
+breed [ citizens citizen ]
+breed [ doctors doctor ]
+breed [ guards guard ]
+
+turtles-own [
+  ;; === Location attributes ===
+  name                 ; GIS building name or fallback ID
+  capacity             ; max agents allowed at once
+  num-agents-present   ; current human agents at this location (its patch or road entrance)
+  meds-offered         ; "none", "basic", "strong"
+  ppe-offered          ; "none", "cloth", "surgical", "N95"
+  med-stock
+  ppe-stock
+  vaccine-stock        ; hospitals only
+  max-med-stock
+  max-ppe-stock
+  max-vaccine-stock
+  is-open?
+  entrance             ; nearest walkable road patch
+  field-index          ; position of this location's distance field in each patch's DISTS list
+
+  ;; === Person attributes ===
+  age-group            ; "young", "adult", "senior"
+  medical-conditions   ; "none", "high-risk"
+  eligible?            ; false = cannot receive vaccine or antivirals
+  immunity-status      ; "none", "vaccinated", "natural"
+  mask-wearer?         ; willing to wear / buy masks
+  mask                 ; "none", "cloth", "surgical", "N95"
+  has-ppe?             ; extra barrier (face shield / full PPE)
+  state                ; "Healthy", "Incubating", "Symptomatic", "Recovered"
+  temperature
+  infection-timer
+  has-meds?
+  med-type             ; "basic" (symptom relief) or "strong" (antiviral)
+  target-location
+  current-status       ; citizens: "home", "errand", "wandering", "seeking-meds", "seeking-treatment",
+                       ;           "seeking-vaccine", "returning", "isolating"
+                       ; staff:    "on-duty", "patrolling", "off-duty"
+  assigned-post
+  home-patch
+  at-home?
+  route                ; breadcrumb trail of patches walked since leaving home
+  dwell-timer
+  test_result
+  tested_at
+  last_action
+
+  ;; Staff
+  patients-treated
+  enforcement_radius
+  patrol-radius
+]
+
+patches-own [
+  walkable
+  dists                ; list of road distances (in steps) to each location's entrance
+  area-id
+  infections-here
+  tmp-d
 ]
 
 
 ;; ============================================================================
-;; SETUP & INITIALIZATION
+;; SETUP
 ;; ============================================================================
 
 to setup
   clear-all
-  init-flu-placeholders
+  set-topology false false
+  init-flu-parameters
 
-  ;; Synced directly to your updated UI sliders
-  set walking-speed movement-speed
-  set initial-infected min list initial-infected citizen-population
-  set doctor-population min list doctor-population (4 * initial-store-capacity)
-  set initial-case-count initial-infected
-  set citizen-target citizen-population
-  set arrival-mask-percent citizen-mask-percent
+  set enable-restock? true
+  set restock-interval 24     ; restock once per simulated day
 
   set total_infections 0
   set completed_shopping 0
-  set normal_departures 0
-  set escorted_departures 0
   set entry_refusals 0
-  set failed_avoidance 0
-  set citizen-arrivals 0
+  set peak-prevalence 0
+  set peak-tick 0
+  set map-on? false
 
-  resize-world -16 16 -16 16
-  set-topology false false
-  set ready? false
-  reset-ticks
+  load-gis
+  assign-areas
+  spawn-locations
+  build-route-fields
+  spawn-staff
+  spawn-citizens
+  seed-infections
 
-  ask patches [
-    set walkable (abs pxcor < 16 and abs pycor < 16)
-    set zone nobody
-    set route_parent nobody
-    set danger_radius 0
-    set pcolor ifelse-value walkable [ 9 ] [ 1 ]
+  ask locations [
+    update-count
+    update-is-open
   ]
 
-  set exit_patch patch 0 -15
-  set entrance_patch patch 2 -15
-  set bathroom_patch patch 0 14
-  ask exit_patch [ set pcolor red set plabel "EXIT" set plabel-color white ]
-  ask entrance_patch [ set pcolor green set plabel "ENTRY" set plabel-color white ]
-  ask bathroom_patch [ set pcolor violet set plabel "BATHROOM" set plabel-color white ]
+  reset-ticks
+  update-prevalence
+  refresh-display
+end
 
-  ;; Temporary 4-box placeholder buildings
-  (foreach ["Store A" "Store B" "Food Court" "Front Desk"] [-9 9 -9 9] [9 9 -9 -9]
-    [ [nm sx sy] ->
-      create-stores 1 [
-        setxy sx sy
-        set store_name nm
-        set label nm
-        set label-color white
-        set shape "house"
-        set size 1.5
-        set color 105
-        set store_capacity_limit initial-store-capacity
-        set store_capacity 0
-        set entrance patch sx (sy - 4 * ifelse-value (sy > 0) [ 1 ] [ -1 ])
-        let owner self
-        ask patches with [ abs (pxcor - sx) <= 4 and abs (pycor - sy) <= 4 ] [
-          ifelse abs (pxcor - sx) = 4 or abs (pycor - sy) = 4
-            [ set walkable false set pcolor 1 ]
-            [ set walkable true set zone owner set pcolor 103 ]
-        ]
-        ask entrance [ set walkable true set pcolor 47 ]
+to init-flu-parameters
+  set exposure-radius radius-setting
+  set base-infection-prob (base-transmission-percent / 100)
+  set incubation-ticks 48     ; 2 days
+  set recovery-ticks 168      ; 7 days after infection
+  set med-recovery-boost 36   ; antivirals shorten illness by ~1.5 days
+end
+
+to load-gis
+  set roads-dataset gis:load-dataset "data/roads.shp"
+  set points-dataset gis:load-dataset "data/points.shp"
+  set places-dataset gis:load-dataset "data/places.shp"
+
+  ;; Fit the NetLogo world to the road network extent
+  gis:set-world-envelope-ds gis:envelope-of roads-dataset
+
+  ask patches [
+    set walkable false
+    set pcolor black
+    set dists []
+    set area-id -1
+    set infections-here 0
+  ]
+  ask patches gis:intersecting roads-dataset [
+    set walkable true
+  ]
+  keep-largest-road-component
+  ask patches with [ walkable ] [ set pcolor gray - 3 ]
+
+  gis:set-drawing-color gray
+  gis:draw roads-dataset 1
+end
+
+;; Drops road fragments that are not connected to the main network so every agent can reach every location
+to keep-largest-road-component
+  ask patches [ set tmp-d -1 ]
+  let best-label -1
+  let best-size 0
+  let lbl 0
+  let unlabeled patches with [ walkable ]
+  while [ any? unlabeled ] [
+    let seed one-of unlabeled
+    ask seed [ set tmp-d lbl ]
+    let frontier (patch-set seed)
+    let size-count 1
+    while [ any? frontier ] [
+      set frontier (patch-set [ neighbors ] of frontier) with [ walkable and tmp-d = -1 ]
+      ask frontier [ set tmp-d lbl ]
+      set size-count size-count + count frontier
+    ]
+    if size-count > best-size [
+      set best-size size-count
+      set best-label lbl
+    ]
+    set lbl lbl + 1
+    set unlabeled unlabeled with [ tmp-d = -1 ]
+  ]
+  ask patches with [ walkable and tmp-d != best-label ] [ set walkable false ]
+end
+
+to assign-areas
+  set area-names []
+  set area-populations []
+  let area-points []
+  foreach gis:feature-list-of places-dataset [ feature ->
+    let place-type gis:property-value feature "type"
+    if place-type != "city" [
+      let coords gis:location-of (first (first (gis:vertex-lists-of feature)))
+      if not empty? coords [
+        set area-names lput (gis:property-value feature "name") area-names
+        set area-populations lput (population-of feature) area-populations
+        set area-points lput coords area-points
       ]
-    ])
+    ]
+  ]
 
+  ask patches with [ walkable ] [
+    let px pxcor
+    let py pycor
+    let best 0
+    let best-d 1.0E12
+    let i 0
+    foreach area-points [ pt ->
+      let d ((item 0 pt - px) ^ 2) + ((item 1 pt - py) ^ 2)
+      if d < best-d [
+        set best-d d
+        set best i
+      ]
+      set i i + 1
+    ]
+    set area-id best
+  ]
+
+  set area-patch-sets map [ i -> patches with [ walkable and area-id = i ] ] (range length area-names)
+  set infections-by-area n-values (length area-names) [ 0 ]
+end
+
+;; Population from places.shp; areas with no recorded population get a default weight
+to-report population-of [feature]
+  let pop gis:property-value feature "population"
+  if is-string? pop [
+    set pop ifelse-value (pop = "") [ 0 ] [ read-from-string pop ]
+  ]
+  if not is-number? pop or pop <= 0 [ report 5000 ]
+  report pop
+end
+
+to spawn-locations
+  let road-patches patches with [ walkable ]
+  if not any? road-patches [
+    show "WARNING: No walkable road patches found. Check data/roads.shp."
+    stop
+  ]
+
+  foreach gis:feature-list-of points-dataset [ feature ->
+    let coords gis:location-of (first (first (gis:vertex-lists-of feature)))
+
+    if not empty? coords [
+      let place-type gis:property-value feature "type"
+      let place-name gis:property-value feature "name"
+      if not is-string? place-name or place-name = "" [
+        set place-name ifelse-value (is-string? place-type) [ place-type ] [ "Unnamed" ]
+      ]
+
+      ;; Hospitals & Clinics
+      if member? place-type ["hospital" "clinic"] [
+        create-hospitals 1 [
+          setxy item 0 coords item 1 coords
+          set shape "house"
+          set color clinic-color
+          set size 3
+          set name place-name
+          set capacity 50
+          set meds-offered "strong"
+          set ppe-offered "N95"
+          set med-stock 200
+          set ppe-stock 200
+          set vaccine-stock 150
+          init-location road-patches
+        ]
+      ]
+
+      ;; Pharmacies
+      if place-type = "pharmacy" [
+        create-pharmacies 1 [
+          setxy item 0 coords item 1 coords
+          set shape "box"
+          set color pharmacy-color
+          set size 2.5
+          set name place-name
+          set capacity 15
+          set meds-offered "strong"
+          set ppe-offered "N95"
+          set med-stock 80
+          set ppe-stock 80
+          set vaccine-stock 0
+          init-location road-patches
+        ]
+      ]
+
+      ;; Generic Stores, Malls & Markets
+      ;; (this BBBike extract has no supermarket/mall points, so marketplaces are included as stores)
+      if member? place-type ["supermarket" "convenience" "mall" "department_store" "marketplace"] [
+        create-stores 1 [
+          setxy item 0 coords item 1 coords
+          set shape "square"
+          set color market-color
+          set size 2
+          set name place-name
+          set capacity 30
+          set meds-offered "basic"
+          set ppe-offered one-of ["cloth" "surgical"]
+          set med-stock 40
+          set ppe-stock 50
+          set vaccine-stock 0
+          init-location road-patches
+        ]
+      ]
+    ]
+  ]
+end
+
+to init-location [road-patches]
+  set num-agents-present 0
+  set max-med-stock med-stock
+  set max-ppe-stock ppe-stock
+  set max-vaccine-stock vaccine-stock
+  set is-open? true
+  set entrance min-one-of road-patches [ distance myself ]
+  set label ""
+end
+
+;; Breadth-first "flood fill" along the road network from each location's entrance.
+;; Afterwards [item field-index dists] of any road patch = number of steps to that location.
+to build-route-fields
+  set location-list sort locations
+  let walk-patches patches with [ walkable ]
+  let idx 0
+  foreach location-list [ loc ->
+    ask loc [ set field-index idx ]
+    ask walk-patches [ set tmp-d -1 ]
+    let src [entrance] of loc
+    ask src [ set tmp-d 0 ]
+    let frontier (patch-set src)
+    let d 0
+    while [ any? frontier ] [
+      set d d + 1
+      set frontier (patch-set [ neighbors ] of frontier) with [ walkable and tmp-d = -1 ]
+      ask frontier [ set tmp-d d ]
+    ]
+    ask walk-patches [ set dists lput tmp-d dists ]
+    set idx idx + 1
+  ]
+end
+
+to spawn-staff
   set-default-shape citizens "person"
   set-default-shape doctors "person"
   set-default-shape guards "person"
 
-  let store-list sort stores
-
-  ;; Spawn Doctors
+  ;; Doctors are assigned round-robin to hospitals/clinics
+  let hospital-list sort hospitals
   let doc-index 0
   repeat doctor-population [
-    let s item (doc-index mod length store-list) store-list
-    create-doctors 1 [
-      initialize-doctor s
-      sync-location
-    ]
+    let post ifelse-value (empty? hospital-list) [ nobody ] [ item (doc-index mod length hospital-list) hospital-list ]
+    create-doctors 1 [ initialize-doctor post ]
     set doc-index doc-index + 1
   ]
 
-  ;; Spawn Guards
+  ;; Guards are assigned round-robin to all locations
   let guard-index 0
   repeat guard-population [
-    let s item (guard-index mod length store-list) store-list
-    create-guards 1 [
-      initialize-guard s
-      sync-location
-    ]
+    let post ifelse-value (empty? location-list) [ nobody ] [ item (guard-index mod length location-list) location-list ]
+    create-guards 1 [ initialize-guard post ]
     set guard-index guard-index + 1
   ]
+end
 
-  ;; Spawn Citizens
+to spawn-citizens
   create-citizens citizen-population [
     initialize-citizen
-    move-to one-of corridor-patches
-    sync-location
+    let options item pick-area area-patch-sets
+    if not any? options [ set options patches with [ walkable ] ]
+    set home-patch one-of options
+    move-to home-patch
   ]
+end
 
-  ;; Apply initial mask slider
-  let masked-count min list (count citizens) (ceiling (count citizens * citizen-mask-percent / 100))
-  ask n-of masked-count citizens [
-    put-ppe (one-of ["cloth" "surgical" "N95"]) false
+;; Picks an area index with probability proportional to its population
+to-report pick-area
+  let r random-float sum area-populations
+  let i 0
+  while [ i < length area-populations - 1 and r >= item i area-populations ] [
+    set r r - item i area-populations
+    set i i + 1
   ]
+  report i
+end
 
-  ;; Seed initial flu cases
+to seed-infections
+  set initial-case-count min list initial-infected count citizens
   ask n-of initial-case-count citizens [
     set state "Incubating"
     set infection-timer 0
-    set total_infections total_infections + 1
   ]
-
-  set ready? true
-  refresh-danger
-  refresh-display
-end
-
-to init-flu-placeholders
-  set enable-turnover? true
-  set exposure-radius radius-setting
-  set base-infection-prob (base-transmission-percent / 100)
-  set incubation-ticks 48
-  set recovery-ticks 168
-  set med-recovery-boost 36
+  set total_infections initial-case-count
 end
 
 to initialize-citizen
@@ -203,299 +424,350 @@ to initialize-citizen
     age-roll < 80 [ "adult" ]
     [ "senior" ]
   )
+  set medical-conditions ifelse-value (random 100 < 15) [ "high-risk" ] [ "none" ]
+  set eligible? (random-float 100 >= ineligible-percent)
+  set immunity-status ifelse-value (eligible? and random-float 100 < vaccine-coverage) [ "vaccinated" ] [ "none" ]
 
-  let cond-roll random 100
-  set medical-conditions (ifelse-value
-    cond-roll < 10 [ "allergy" ]
-    cond-roll < 25 [ "high-risk" ]
-    [ "none" ]
-  )
-
-  set immunity-status ifelse-value (random 100 < 10) [ "vaccinated" ] [ "none" ]
-  set mask "none"
+  set mask-wearer? (random-float 100 < citizen-mask-percent)
+  set mask ifelse-value mask-wearer? [ one-of ["cloth" "surgical" "N95"] ] [ "none" ]
   set has-ppe? false
+
   set state "Healthy"
   set temperature 36.5 + random-float 0.7
   set infection-timer 0
   set has-meds? false
+  set med-type "none"
   set target-location nobody
-  set current-status "wandering"
+  set current-status "home"
   set assigned-post nobody
-
-  ;; Navigation & tracking defaults
-  set is_moving false
-  set in_shop false
-  set current_store nobody
+  set home-patch nobody
+  set at-home? true
+  set route []
+  set dwell-timer 0
   set test_result "Untested"
   set tested_at -1
-  set route []
-  set route_goal nobody
   set last_action "Setup"
-  set next_interaction 0
-  set size 0.9
+  set size 1.5
 end
 
 to initialize-doctor [post]
   initialize-citizen
   set age-group "adult"
   set medical-conditions "none"
+  set eligible? true
   set immunity-status "vaccinated"
+  set mask-wearer? true
   set mask "N95"
   set has-ppe? true
+  set at-home? false
   set assigned-post post
   set current-status "on-duty"
   set patients-treated 0
-
-  if post != nobody [
-    move-to post
-  ]
+  set size 2
+  ifelse post != nobody
+    [ move-to [entrance] of post ]
+    [ move-to one-of patches with [ walkable ] ]
 end
 
 to initialize-guard [post]
   initialize-citizen
   set age-group "adult"
+  set mask-wearer? true
   set mask "surgical"
   set has-ppe? false
+  set at-home? false
   set assigned-post post
   set enforcement_radius enforcement-radius-setting
-  set patrol-radius 3
-  set screening_target nobody
+  set patrol-radius 2
   set current-status "patrolling"
-
-  ifelse post != nobody [
-    move-to [entrance] of post
-  ] [
-    move-to one-of corridor-patches
-  ]
+  set size 2
+  ifelse post != nobody
+    [ move-to [entrance] of post ]
+    [ move-to one-of patches with [ walkable ] ]
 end
 
 
 ;; ============================================================================
-;; MAIN SIMULATION LOOP
+;; MAIN LOOP
 ;; ============================================================================
 
 to go
-  if not ready? [ stop ]
-  refresh-danger
-  ask humans [ set is_moving false ]
+  if ticks >= max-days * 24 or not any? humans with [ infected? ] [ stop ]
 
-  ;; 1. Movement & Role Actions
+  ask locations [
+    update-count
+    update-is-open
+    restock
+  ]
+
+  ;; 1. Movement & role actions
   ask guards [
     screen-and-redirect
     patrol
   ]
-  ask doctors [
-    consultation
-    doctor-step
-  ]
-  ask citizens [
-    citizen-step
-  ]
-  replenish-citizens
+  ask doctors [ doctor-step ]
+  ask citizens [ citizen-step ]
 
-  ;; 2. Exposure & Health Progression (after movement)
-  ask humans [ check-exposure ]
+  ;; 2. Exposure & health progression (after movement)
+  spread-infection
   ask humans [ update-health ]
 
+  update-prevalence
   refresh-display
   tick
 end
 
 
 ;; ============================================================================
-;; ROLE DECISION STEPS & TURNOVER
+;; CITIZEN DAILY ROUTINE
 ;; ============================================================================
 
 to citizen-step
-  ;; 1. Handle citizens heading out the exit
-  if current-status = "leaving" [
-    if target-location != exit_patch [
-      set target-location exit_patch
-      set route []
-      set route_goal nobody
-    ]
-    walk
-    if distance exit_patch < 0.5 [
-      depart "Normal"
-    ]
-    stop
-  ]
+  if has-meds? and state = "Symptomatic" [ take-medicine ]
 
-  ;; 2. Take held medicine automatically once symptomatic
-  if has-meds? and state = "Symptomatic" [
-    take-medicine
-  ]
-
-  ;; 3. Isolating citizens step out of buildings and rest until recovered
-  if current-status = "isolating" [
-    if in_shop [
-      if target-location = nobody or is-store? target-location [
-        set target-location one-of corridor-patches
-        set route []
-        set route_goal nobody
+  ;; At home: maybe head out (daytime only)
+  if current-status = "home" [
+    if daytime? [
+      ifelse state = "Symptomatic" [
+        ifelse has-meds? or not eligible?
+          [ set current-status "isolating" ]
+          [ go-seek-meds ]
+      ] [
+        if random-float 100 < trip-percent [ plan-trip ]
       ]
-      walk
     ]
     stop
   ]
 
-  ;; 4. Pick a destination when idle
+  if current-status = "isolating" or current-status = "returning" [
+    go-home-step
+    stop
+  ]
+
+  ;; Everyone heads home at night
+  if not daytime? [
+    start-returning
+    go-home-step
+    stop
+  ]
+
+  if current-status = "wandering" [
+    wander-step
+    stop
+  ]
+
   if target-location = nobody [
-    ifelse current-status = "seeking-treatment" [
-      if any? stores [ set target-location min-one-of stores [ distance myself ] ]
-    ] [
-      ifelse current-status = "seeking-meds" [
-        let eligible shopping-stores
-        set target-location ifelse-value (any? eligible) [ one-of eligible ] [ one-of corridor-patches ]
-      ] [
-        ifelse immunity-status = "none" and medical-conditions != "allergy" and random 100 < 2 [
-          seek-vaccination
-        ] [
-          let eligible shopping-stores
-          set target-location ifelse-value (any? eligible and random 100 < 60)
-            [ one-of eligible ]
-            [ one-of corridor-patches ]
-        ]
-      ]
-    ]
-    set route []
-    set route_goal nobody
-  ]
-
-  if target-location = nobody [ stop ]
-  walk
-
-  ;; 5. Handle arrival at destination
-  let goal destination-patch target-location
-  if goal != nobody and distance goal < 1.2 [
-    ifelse is-store? target-location [
-      ifelse current-status = "seeking-treatment" [
-        let target-bldg target-location
-        if not any? doctors with [ assigned-post = target-bldg and current-status != "off-duty" ] [
-          set target-location nobody
-          set current-status "wandering"
-        ]
-      ] [
-        shop target-location
-      ]
-    ] [
-      ;; Finished wandering to a corridor waypoint — small chance to head out
-      set target-location nobody
-      set route []
-      if enable-turnover? and state != "Symptomatic" and random 100 < 20 [
-        start-leaving
-      ]
-    ]
-  ]
-end
-
-to start-leaving
-  set current-status "leaving"
-  set target-location exit_patch
-  set route []
-  set route_goal nobody
-end
-
-to replenish-citizens
-  if not enable-turnover? or count citizens >= citizen-target [ stop ]
-  create-citizens 1 [
-    initialize-citizen
-    move-to entrance_patch
-    sync-location
-    if random-float 100 < arrival-mask-percent [
-      put-ppe (one-of ["cloth" "surgical" "N95"]) false
-    ]
-    set last_action "Arrive"
-    set citizen-arrivals citizen-arrivals + 1
-  ]
-end
-
-to depart [reason]
-  if breed != citizens [ stop ]
-  ifelse reason = "Escorted"
-    [ set escorted_departures escorted_departures + 1 ]
-    [ set normal_departures normal_departures + 1 ]
-  let old-store current_store
-  if old-store != nobody [
-    ask old-store [ set store_capacity max list 0 (store_capacity - 1) ]
-  ]
-  die
-end
-
-to doctor-step
-  if state = "Symptomatic" [
-    if has-meds? [ take-medicine ]
-    set current-status "off-duty"
+    start-returning
+    go-home-step
     stop
   ]
 
-  ;; Return to duty after recovery
-  if state = "Recovered" and current-status = "off-duty" [
-    set current-status "on-duty"
+  ;; Waiting at a hospital entrance for a doctor
+  if dwell-timer > 0 [
+    set dwell-timer dwell-timer - 1
+    if dwell-timer = 0 [ finish-visit ]
+    stop
   ]
 
-  ;; Move toward waiting patients inside assigned post, otherwise patrol inside post
-  if assigned-post != nobody and current-status = "on-duty" [
-    let waiting-patients citizens with [
-      current_store = [assigned-post] of myself and
-      (state = "Symptomatic" or current-status = "seeking-treatment")
+  travel-to target-location
+  if at-door? target-location [ arrive-at target-location ]
+end
+
+to plan-trip
+  set at-home? false
+  set route []
+  set dwell-timer 0
+  let roll random 100
+  (ifelse
+    roll < 2 and eligible? and immunity-status = "none" [
+      set current-status "seeking-vaccine"
+      set target-location nearest-of hospitals
     ]
-    ifelse any? waiting-patients [
-      let nearest-patient min-one-of waiting-patients [ distance myself ]
-      travel [patch-here] of nearest-patient false
-    ] [
-      let goal destination-patch target-location
-      if goal = nobody or distance goal < 0.5 [
-        set target-location one-of patches with [ zone = [assigned-post] of myself ]
-        set route []
-        set route_goal nobody
-      ]
-      let next-goal destination-patch target-location
-      if next-goal != nobody [
-        travel next-goal false
-      ]
+    roll < 60 [
+      set current-status "errand"
+      set target-location nearby-of (turtle-set stores pharmacies) 5
+    ]
+    [
+      set current-status "wandering"
+      set target-location nobody
+      set dwell-timer 1 + random 3
+    ]
+  )
+  if target-location = nobody and current-status != "wandering" [
+    set current-status "wandering"
+    set dwell-timer 1 + random 3
+  ]
+  set last_action (word "Trip: " current-status)
+end
+
+to go-seek-meds
+  set at-home? false
+  set dwell-timer 0
+  set current-status "seeking-meds"
+  set target-location nearest-of (turtle-set pharmacies stores)
+end
+
+to start-returning
+  set current-status "returning"
+  set target-location nobody
+  set dwell-timer 0
+end
+
+to finish-visit
+  set target-location nobody
+  set dwell-timer 0
+  set current-status ifelse-value (state = "Symptomatic") [ "isolating" ] [ "returning" ]
+end
+
+;; Walk along the road distance field toward a location's entrance, leaving breadcrumbs
+to travel-to [loc]
+  let i [field-index] of loc
+  repeat movement-speed [
+    if item i [dists] of patch-here > 0 [
+      set route lput patch-here route
+      move-to min-one-of (neighbors with [ walkable ]) [ item i dists ]
     ]
   ]
 end
 
+to-report at-door? [loc]
+  report item ([field-index] of loc) ([dists] of patch-here) = 0
+end
 
-;; ============================================================================
-;; SHARED HUMAN HEALTH & ACTION METHODS
-;; ============================================================================
-
-to check-exposure
-  if state != "Healthy" [ stop ]
-
-  let contagious-neighbors ((other humans) in-radius exposure-radius) with [
-    state = "Incubating" or state = "Symptomatic"
-  ]
-  if not any? contagious-neighbors [ stop ]
-
-  ask contagious-neighbors [
-    let prob base-infection-prob
-
-    ;; 1. Mask protection (source + target)
-    set prob prob * (1 - mask-reduction mask)
-    set prob prob * (1 - mask-reduction [mask] of myself)
-
-    ;; 2. Extra PPE protection
-    if [has-ppe?] of myself [ set prob prob * 0.7 ]
-
-    ;; 3. Immunity protection
-    if [immunity-status] of myself = "vaccinated" [ set prob prob * 0.5 ]
-    if [immunity-status] of myself = "natural"    [ set prob prob * 0.2 ]
-
-    ;; 4. Vulnerability modifiers
-    if [medical-conditions] of myself = "high-risk" [ set prob prob * 1.25 ]
-    if [age-group] of myself = "senior"             [ set prob prob * 1.15 ]
-
-    if [state] of myself = "Healthy" and random-float 1.0 < prob [
-      ask myself [
-        set state "Incubating"
-        set infection-timer 0
-        set total_infections total_infections + 1
-      ]
+;; Retrace breadcrumbs back home
+to go-home-step
+  repeat movement-speed [
+    if not empty? route [
+      move-to last route
+      set route but-last route
     ]
+  ]
+  if empty? route [
+    move-to home-patch
+    set at-home? true
+    if current-status = "returning" [ set current-status "home" ]
+  ]
+end
+
+to wander-step
+  repeat movement-speed [
+    let nxt one-of neighbors with [ walkable ]
+    if nxt != nobody [
+      set route lput patch-here route
+      move-to nxt
+    ]
+  ]
+  set dwell-timer dwell-timer - 1
+  if dwell-timer <= 0 [ start-returning ]
+end
+
+to arrive-at [loc]
+  if not [is-open?] of loc or [num-agents-present] of loc > [capacity] of loc [
+    refuse-entry loc
+    stop
+  ]
+  ifelse current-status = "seeking-treatment" or current-status = "seeking-vaccine" [
+    set dwell-timer 3          ; wait up to 3 hours to be seen
+    set last_action "Waiting for doctor"
+  ] [
+    shop loc
+  ]
+end
+
+to refuse-entry [loc]
+  set last_action "Entry Refused"
+  set entry_refusals entry_refusals + 1
+  let alternative nearest-of (([breed] of loc) with [ self != loc ])
+  ifelse alternative = nobody
+    [ finish-visit ]
+    [ set target-location alternative ]
+end
+
+to shop [loc]
+  ;; 1. Buy medicine when sick (eligible citizens only)
+  if state = "Symptomatic" and not has-meds? and eligible? and [med-stock] of loc > 0 [
+    ask loc [ lose-stock "med" ]
+    set has-meds? true
+    set med-type ifelse-value (antivirals? and [meds-offered] of loc = "strong") [ "strong" ] [ "basic" ]
+    set last_action "Buy Meds"
+  ]
+
+  ;; 2. Mask wearers buy or upgrade a mask if the location offers a better one
+  if mask-wearer? and mask-rank ([ppe-offered] of loc) > mask-rank mask and [ppe-stock] of loc > 0 [
+    ask loc [ lose-stock "ppe" ]
+    put-ppe ([ppe-offered] of loc) false
+  ]
+
+  set completed_shopping completed_shopping + 1
+  finish-visit
+end
+
+;; Open location in CANDIDATES with the shortest road distance from here
+to-report nearest-of [candidates]
+  let here patch-here
+  let open-ones candidates with [ is-open? ]
+  if not any? open-ones [ report nobody ]
+  report min-one-of open-ones [ item field-index [dists] of here ]
+end
+
+;; Random choice among the K closest open locations in CANDIDATES
+to-report nearby-of [candidates k]
+  let here patch-here
+  let open-ones candidates with [ is-open? ]
+  if not any? open-ones [ report nobody ]
+  report one-of min-n-of (min list k count open-ones) open-ones [ item field-index [dists] of here ]
+end
+
+
+;; ============================================================================
+;; SHARED HEALTH METHODS
+;; ============================================================================
+
+to-report infected?
+  report state = "Incubating" or state = "Symptomatic"
+end
+
+;; Sheltered at home (or off-duty staff) — does not mix with others
+to-report indoors?
+  report at-home? or current-status = "off-duty"
+end
+
+to spread-infection
+  let sources humans with [ infected? and not indoors? ]
+  ask sources [
+    let src self
+    let targets (turtles in-radius exposure-radius) with [ is-human? and state = "Healthy" and not indoors? ]
+    ask targets [
+      let prob base-infection-prob
+
+      ;; 1. Mask protection (source + target)
+      set prob prob * (1 - mask-reduction [mask] of src)
+      set prob prob * (1 - mask-reduction mask)
+
+      ;; 2. Extra PPE protection
+      if has-ppe? [ set prob prob * 0.7 ]
+
+      ;; 3. Immunity protection
+      if immunity-status = "vaccinated" [ set prob prob * 0.5 ]
+      if immunity-status = "natural"    [ set prob prob * 0.2 ]
+
+      ;; 4. Vulnerability modifiers
+      if medical-conditions = "high-risk" [ set prob prob * 1.25 ]
+      if age-group = "senior"             [ set prob prob * 1.15 ]
+
+      if state = "Healthy" and random-float 1.0 < prob [ become-infected ]
+    ]
+  ]
+end
+
+to become-infected
+  set state "Incubating"
+  set infection-timer 0
+  set total_infections total_infections + 1
+  ask patch-here [ set infections-here infections-here + 1 ]
+  let a [area-id] of patch-here
+  if a >= 0 [
+    set infections-by-area replace-item a infections-by-area (item a infections-by-area + 1)
   ]
 end
 
@@ -509,23 +781,25 @@ to-report mask-reduction [m]
 end
 
 to update-health
-  if not (state = "Incubating" or state = "Symptomatic") [ stop ]
+  if not infected? [ stop ]
 
   set infection-timer infection-timer + 1
 
-  ;; Transition 1: Incubating -> Symptomatic (triggers fever spike)
+  ;; Incubating -> Symptomatic (fever spike)
   if state = "Incubating" and infection-timer >= incubation-ticks [
     set state "Symptomatic"
     set temperature 37.8 + random-float 1.7
-    if breed = citizens [
-      set current-status ifelse-value (has-meds?) [ "isolating" ] [ "seeking-meds" ]
+    if breed = citizens and dwell-timer = 0 and current-status != "seeking-treatment" [
+      ifelse has-meds? or not eligible?
+        [ set current-status "isolating" set target-location nobody ]
+        [ go-seek-meds ]
     ]
     if breed = doctors or breed = guards [
       set current-status "off-duty"
     ]
   ]
 
-  ;; Transition 2: Symptomatic -> Recovered (slower for high-risk / seniors)
+  ;; Symptomatic -> Recovered (slower for high-risk / seniors)
   let personal-recovery recovery-ticks
   if medical-conditions = "high-risk" or age-group = "senior" [
     set personal-recovery recovery-ticks * 1.3
@@ -538,10 +812,12 @@ to update-health
     set test_result "Cleared"
     set infection-timer 0
     if breed = citizens [
-      ifelse enable-turnover? [ start-leaving ] [ set current-status "wandering" ]
+      set target-location nobody
+      set dwell-timer 0
+      set current-status ifelse-value at-home? [ "home" ] [ "returning" ]
     ]
-    if breed = doctors  [ set current-status "on-duty" ]
-    if breed = guards   [ set current-status "patrolling" ]
+    if breed = doctors [ set current-status "on-duty" ]
+    if breed = guards  [ set current-status "patrolling" ]
   ]
 end
 
@@ -567,68 +843,17 @@ end
 to take-medicine
   if not has-meds? or state != "Symptomatic" [ stop ]
   set has-meds? false
-  set infection-timer infection-timer + med-recovery-boost
+  if med-type = "strong" [
+    set infection-timer infection-timer + med-recovery-boost
+  ]
   set last_action "Take Meds"
-end
-
-to walk
-  if target-location = nobody [ stop ]
-  let goal destination-patch target-location
-  if goal = nobody [
-    set target-location nobody
-    stop
-  ]
-  travel goal false
-end
-
-to shop [loc]
-  if loc = nobody or distance loc > 1.5 [ stop ]
-
-  ;; 1. Buy medicine if sick/seeking meds and not allergic
-  if not has-meds? and (current-status = "seeking-meds" or state = "Symptomatic") [
-    if medical-conditions != "allergy" [
-      set has-meds? true
-      set last_action "Buy Meds"
-      ;; TODO (Building phase): ask loc [ set med-stock med-stock - 1 ]
-    ]
-  ]
-
-  ;; 2. Buy or upgrade mask if unmasked or wearing a low-tier mask
-  if mask = "none" or mask = "cloth" [
-    put-ppe "surgical" false
-    ;; TODO (Building phase): ask loc [ set ppe-stock ppe-stock - 1 ]
-  ]
-
-  set completed_shopping completed_shopping + 1
-  set target-location nobody
-  set route []
-  set route_goal nobody
-  ifelse state = "Symptomatic" [
-    set current-status "isolating"
-  ] [
-    ifelse enable-turnover? [ start-leaving ] [ set current-status "wandering" ]
-  ]
-end
-
-to seek-vaccination
-  if medical-conditions = "allergy" or immunity-status != "none" [ stop ]
-  if any? stores [
-    set target-location min-one-of stores [ distance myself ]
-    set current-status "seeking-treatment"
-    set route []
-    set route_goal nobody
-  ]
 end
 
 to check-temperature [patient]
   if patient = nobody [ stop ]
   ask patient [
     set tested_at ticks
-    ifelse temperature >= 37.8 [
-      set test_result "Fever"
-    ] [
-      set test_result "Cleared"
-    ]
+    set test_result ifelse-value (temperature >= 37.8) [ "Fever" ] [ "Cleared" ]
   ]
 end
 
@@ -637,73 +862,56 @@ end
 ;; DOCTOR METHODS
 ;; ============================================================================
 
-to consultation
+to doctor-step
   if state = "Symptomatic" [
     set current-status "off-duty"
     stop
   ]
-  if current-status = "off-duty" or ticks < next_interaction [ stop ]
+  if current-status = "off-duty" or assigned-post = nobody [ stop ]
+  consultation
+end
 
-  let visitors (citizens in-radius 1.5) with [
-    ticks >= next_interaction and
-    (state = "Symptomatic" or current-status = "seeking-treatment" or mask = "none")
-  ]
-  if not any? visitors [
-    set current-status "on-duty"
-    stop
-  ]
+;; Each doctor sees up to 3 waiting patients per hour at the hospital entrance
+to consultation
+  let post assigned-post
+  let visitors (citizens-on [entrance] of post) with [ target-location = post and dwell-timer > 0 ]
+  foreach sort up-to-n-of 3 visitors [ patient ->
+    check-temperature patient
 
-  let patient min-one-of visitors [ distance myself ]
-  set current-status "treating"
-
-  check-temperature patient
-
-  if [mask] of patient = "none" or [mask] of patient = "cloth" [
-    give-ppe patient
-  ]
-
-  ifelse [test_result] of patient = "Fever" or [state] of patient = "Symptomatic" [
-    give-meds patient
-  ] [
-    if [current-status] of patient = "seeking-treatment" [
-      vaccinate patient
+    if [mask] of patient = "none" or [mask] of patient = "cloth" [
+      give-ppe patient
     ]
-  ]
 
-  set patients-treated patients-treated + 1
-  set last_action "Consult"
-  set next_interaction ticks + 15
-  ask patient [
-    set next_interaction ticks + 15
-    set target-location nobody
-    set route []
-    set route_goal nobody
-    if current-status = "seeking-treatment" [
-      ifelse enable-turnover? and state != "Symptomatic" [
-        start-leaving
-      ] [
-        set current-status "wandering"
-      ]
+    ifelse [test_result] of patient = "Fever" or [state] of patient = "Symptomatic" [
+      give-meds patient
+    ] [
+      if [current-status] of patient = "seeking-vaccine" [ vaccinate patient ]
     ]
+
+    set patients-treated patients-treated + 1
+    set last_action "Consult"
+    ask patient [ finish-visit ]
   ]
-  set current-status "on-duty"
 end
 
 to give-ppe [patient]
-  if patient = nobody [ stop ]
-  ;; TODO (Building phase): check [ppe-stock] of assigned-post > 0 and deduct 1
-  ask patient [ put-ppe "surgical" false ]
+  if patient = nobody or [ppe-stock] of assigned-post <= 0 [ stop ]
+  ask assigned-post [ lose-stock "ppe" ]
+  let offered [ppe-offered] of assigned-post
+  ask patient [
+    set mask-wearer? true
+    put-ppe offered false
+  ]
   set last_action "Give PPE"
 end
 
 to give-meds [patient]
   if patient = nobody [ stop ]
-  if [state] of patient != "Symptomatic" or [medical-conditions] of patient = "allergy" [ stop ]
-  ;; TODO (Building phase): check [med-stock] of assigned-post > 0 and deduct 1
+  if [state] of patient != "Symptomatic" or not [eligible?] of patient [ stop ]
+  if [med-stock] of assigned-post <= 0 [ stop ]
+  ask assigned-post [ lose-stock "med" ]
   ask patient [
-    set infection-timer infection-timer + (med-recovery-boost * 1.5)
-    set has-meds? true
-    set current-status "isolating"
+    if antivirals? [ set infection-timer infection-timer + (med-recovery-boost * 1.5) ]
     set last_action "Hospital Treatment"
   ]
   set last_action "Give Meds"
@@ -711,9 +919,10 @@ end
 
 to vaccinate [patient]
   if patient = nobody [ stop ]
-  if [medical-conditions] of patient = "allergy" or [immunity-status] of patient != "none" [ stop ]
+  if not [eligible?] of patient or [immunity-status] of patient != "none" [ stop ]
   if [state] of patient = "Symptomatic" [ stop ]
-  ;; TODO (Building phase): check [vaccine-stock] of assigned-post > 0 and deduct 1
+  if [vaccine-stock] of assigned-post <= 0 [ stop ]
+  ask assigned-post [ lose-stock "vaccine" ]
   ask patient [
     set immunity-status "vaccinated"
     set last_action "Vaccinated"
@@ -732,224 +941,158 @@ to patrol
     stop
   ]
   if current-status = "off-duty" [ stop ]
-
-  let goal destination-patch target-location
-  if goal = nobody or distance goal < 0.5 [
-    ifelse assigned-post != nobody [
-      let anchor [entrance] of assigned-post
-      let r patrol-radius
-      let perimeter patches with [ walkable and zone = nobody and distance anchor <= r ]
-      set target-location ifelse-value (any? perimeter) [ one-of perimeter ] [ one-of corridor-patches ]
-    ] [
-      set target-location one-of corridor-patches
-    ]
-    set route []
-    set route_goal nobody
-  ]
-
-  let next-goal destination-patch target-location
-  if next-goal != nobody [
-    travel next-goal false
-  ]
+  let anchor ifelse-value (assigned-post != nobody) [ [entrance] of assigned-post ] [ patch-here ]
+  let r patrol-radius
+  let spots [ patches in-radius r ] of anchor
+  let options spots with [ walkable ]
+  if any? options [ move-to one-of options ]
 end
 
+;; Screens up to 3 nearby citizens per hour: fever -> hospital, no mask -> go buy one
 to screen-and-redirect
-  if state = "Symptomatic" or current-status = "off-duty" or ticks < next_interaction [ stop ]
+  if state = "Symptomatic" or current-status = "off-duty" [ stop ]
 
   let candidates (citizens in-radius enforcement_radius) with [
-    current-status != "leaving" and
-    ticks >= next_interaction and
-    (tested_at < 0 or ticks - tested_at >= 60)
+    not at-home? and
+    dwell-timer = 0 and
+    not member? current-status ["returning" "isolating" "seeking-treatment"] and
+    (tested_at < 0 or ticks - tested_at >= 24)
   ]
-  if not any? candidates [ stop ]
+  foreach sort up-to-n-of 3 candidates [ target ->
+    check-temperature target
+    let has-fever? ([test_result] of target = "Fever")
+    let unmasked? ([mask] of target = "none")
 
-  let target min-one-of candidates [ distance myself ]
-  set current-status "screening"
-  set screening_target target
-
-  check-temperature target
-
-  let has-fever? ([test_result] of target = "Fever")
-  let unmasked? ([mask] of target = "none")
-
-  if has-fever? or unmasked? [
-    set entry_refusals entry_refusals + 1
-    set last_action "Redirect"
-
-    ask target [
-      set route []
-      set route_goal nobody
-      set next_interaction ticks + 15
-
-      ifelse has-fever? [
-        ;; TODO (Building phase): redirect feverish citizens to nearest open Hospital
-        set current-status "seeking-treatment"
-        set target-location one-of corridor-patches
-        set last_action "Blocked: Fever"
-      ] [
-        set current-status "seeking-meds"
-        set target-location one-of corridor-patches
-        set last_action "Blocked: No Mask"
+    if has-fever? or unmasked? [
+      set entry_refusals entry_refusals + 1
+      set last_action "Redirect"
+      ask target [
+        ifelse has-fever? [
+          set current-status "seeking-treatment"
+          set target-location nearest-of hospitals
+          if target-location = nobody [ set current-status "isolating" ]
+          set last_action "Blocked: Fever"
+        ] [
+          set mask-wearer? true
+          set current-status "seeking-meds"
+          set target-location nearest-of (turtle-set pharmacies stores)
+          set last_action "Blocked: No Mask"
+        ]
       ]
     ]
   ]
-
-  set next_interaction ticks + 15
-  set screening_target nobody
-  set current-status "patrolling"
 end
 
 
 ;; ============================================================================
-;; BFS PATHFINDING, AVOIDANCE & HELPERS (KEPT FROM BASE MODEL)
+;; LOCATION METHODS (from Testing.nlogox)
 ;; ============================================================================
+
+to-report locations
+  report (turtle-set hospitals pharmacies stores)
+end
 
 to-report humans
   report (turtle-set citizens doctors guards)
 end
 
-to-report corridor-patches
-  report patches with [ walkable and zone = nobody and self != exit_patch and self != entrance_patch and self != bathroom_patch ]
+to-report is-human?
+  report breed = citizens or breed = doctors or breed = guards
 end
 
-to-report shopping-stores
-  report stores with [ store_capacity < store_capacity_limit ]
+;; Counts human agents on this building's patch or at its road entrance
+to update-count
+  set num-agents-present count (turtle-set turtles-here ([turtles-here] of entrance)) with [ is-human? ]
 end
 
-to-report destination-patch [destination]
-  if destination = nobody [ report nobody ]
-  if is-patch? destination [ report destination ]
-  if is-turtle? destination [ report [patch-here] of destination ]
-  report nobody
+;; Closes building if at capacity, or if a hospital has 0 active assigned doctors
+to update-is-open
+  let full? (num-agents-present >= capacity)
+  ifelse breed = hospitals [
+    let me self
+    let active-docs count doctors with [ assigned-post = me and current-status != "off-duty" ]
+    let staffed? (not any? doctors) or (active-docs > 0)
+    set is-open? (not full?) and staffed?
+  ] [
+    set is-open? (not full?)
+  ]
 end
 
-to-report breed-name
-  if breed = citizens [ report "Citizen" ]
-  if breed = doctors  [ report "Doctor" ]
-  if breed = guards   [ report "Guard" ]
-  report "Store"
+;; Call with "med", "ppe", or "vaccine" when purchased or administered
+to lose-stock [supply-type]
+  if supply-type = "med" and med-stock > 0 [ set med-stock med-stock - 1 ]
+  if supply-type = "ppe" and ppe-stock > 0 [ set ppe-stock ppe-stock - 1 ]
+  if supply-type = "vaccine" and vaccine-stock > 0 [ set vaccine-stock vaccine-stock - 1 ]
+end
+
+;; Periodically replenishes supplies (disabled when enable-restock? = false)
+to restock
+  if not enable-restock? [ stop ]
+  if ticks = 0 or (ticks mod restock-interval != 0) [ stop ]
+  set med-stock max-med-stock
+  set ppe-stock max-ppe-stock
+  set vaccine-stock max-vaccine-stock
+end
+
+
+;; ============================================================================
+;; OUTPUTS & REPORTERS
+;; ============================================================================
+
+to update-prevalence
+  let p current-prevalence
+  if p > peak-prevalence [
+    set peak-prevalence p
+    set peak-tick ticks
+  ]
+end
+
+to-report current-prevalence
+  if not any? humans [ report 0 ]
+  report 100 * count humans with [ infected? ] / count humans
+end
+
+to-report attack-rate
+  if not any? humans [ report 0 ]
+  report 100 * total_infections / count humans
 end
 
 to-report new-infections
   report max list 0 (total_infections - initial-case-count)
 end
 
-to refresh-danger
-  ask patches [ set danger_radius 0 ]
-  ask humans with [ state = "Symptomatic" and test_result = "Fever" ] [
-    let source self
-    ask patches with [ distance source <= exposure-radius ] [
-      set danger_radius danger_radius + 1
-    ]
-  ]
+to-report peak-day
+  report peak-tick / 24
 end
 
-to sync-location
-  set current_store [zone] of patch-here
-  set in_shop (current_store != nobody)
-  ask stores [ set store_capacity count citizens with [ current_store = myself ] ]
+to-report hour-of-day
+  report (ticks + 6) mod 24
 end
 
-to travel [goal permit-exposure?]
-  if goal = nobody or distance goal < 0.05 [ stop ]
-  if route_goal != goal or empty? route [
-    set route_goal goal
-    set route find-route goal (not permit-exposure?)
-    if empty? route and not permit-exposure? [
-      set route find-route goal false
-      if not empty? route [
-        set failed_avoidance failed_avoidance + 1
-      ]
-    ]
-  ]
-  if empty? route [ stop ]
-
-  if not permit-exposure? and [danger_radius] of first route > 0 and [danger_radius] of patch-here = 0 [
-    let safe-route find-route goal true
-    ifelse empty? safe-route [
-      set failed_avoidance failed_avoidance + 1
-    ] [ set route safe-route ]
-  ]
-
-  let budget walking-speed
-  while [ budget > 0.000001 and not empty? route ] [
-    let next-cell first route
-    let stride min list budget (distance next-cell)
-    ifelse stride <= 0.000001 [ set route but-first route ] [
-      face next-cell
-      let landing patch-at-heading-and-distance heading stride
-      if landing = nobody [ set route [] stop ]
-      if not [walkable] of landing [ set route [] stop ]
-      if breed = doctors and [zone] of landing != assigned-post [ set route [] stop ]
-      let entering [zone] of landing
-      if breed = citizens and entering != nobody and entering != current_store [
-        if [store_capacity] of entering >= [store_capacity_limit] of entering [
-          refuse-entry entering
-          set route []
-          set route_goal nobody
-          stop
-        ]
-      ]
-      fd stride
-      set budget budget - stride
-      set is_moving true
-      set last_action "Move"
-      sync-location
-      if distance next-cell < 0.000001 [ set route but-first route ]
-    ]
-  ]
+to-report current-day
+  report floor ((ticks + 6) / 24) + 1
 end
 
-to refuse-entry [s]
-  set last_action "Entry Refused"
-  set entry_refusals entry_refusals + 1
-  if breed = citizens [
-    let alternatives shopping-stores with [ self != s ]
-    set target-location ifelse-value any? alternatives [ one-of alternatives ] [ one-of corridor-patches ]
-  ]
+to-report daytime?
+  report hour-of-day >= 7 and hour-of-day < 21
 end
 
-to-report find-route [goal avoid?]
-  if goal = patch-here [ report (list goal) ]
-  set search_number search_number + 1
-  let mark search_number
-  let origin patch-here
-  let person self
-  let allowed-store [zone] of goal
-  let origin-store current_store
-  let initially-unsafe [danger_radius] of origin > 0
-  ask origin [ set route_mark mark set route_parent nobody ]
-  let queue (list origin)
-  let cursor 0
-  let found? false
-  while [ cursor < length queue and not found? ] [
-    let cell item cursor queue
-    set cursor cursor + 1
-    let candidates sort [neighbors4] of cell
-    foreach candidates [ p ->
-      if [route_mark] of p != mark and [walkable] of p [
-        let store-ok? ([zone] of p = nobody or [zone] of p = origin-store or [zone] of p = allowed-store)
-        if [breed] of person = doctors [
-          set store-ok? ([zone] of p = [assigned-post] of person)
-        ]
-        let safe? (not avoid? or [danger_radius] of p = 0)
-        if initially-unsafe and [danger_radius] of p <= [danger_radius] of cell [ set safe? true ]
-        if store-ok? and safe? [
-          ask p [ set route_mark mark set route_parent cell ]
-          set queue lput p queue
-          if p = goal [ set found? true ]
-        ]
-      ]
-    ]
-  ]
-  if not found? [ report [] ]
-  let path []
-  let cell goal
-  while [ cell != origin ] [
-    set path fput cell path
-    set cell [route_parent] of cell
-  ]
-  report path
+;; Area with the most new infections so far
+to-report top-area
+  if empty? infections-by-area or max infections-by-area = 0 [ report "none" ]
+  report item (position (max infections-by-area) infections-by-area) area-names
+end
+
+;; Share (%) of new infections that happened in the busiest area
+to-report top-area-share
+  let n sum infections-by-area
+  if n = 0 [ report 0 ]
+  report 100 * max infections-by-area / n
+end
+
+;; Number of areas that recorded at least one new infection
+to-report areas-affected
+  report length filter [ c -> c > 0 ] infections-by-area
 end
 
 
@@ -957,75 +1100,246 @@ end
 ;; DISPLAY
 ;; ============================================================================
 
+;; Colour palette (RGB) — the Interface legend uses the same values
+to-report healthy-color     report [120 255 120] end
+to-report incubating-color  report [255 170 40]  end
+to-report symptomatic-color report [255 60 60]   end
+to-report recovered-color   report [90 180 255]  end
+to-report doctor-color      report [255 255 90]  end
+to-report guard-color       report [255 110 255] end
+to-report citizen-color     report [235 235 235] end
+to-report clinic-color      report [150 30 30]   end
+to-report pharmacy-color    report [20 110 120]  end
+to-report market-color      report [140 110 20]  end
+to-report mask-color [m]
+  report (ifelse-value
+    m = "N95"      [ [255 255 255] ]
+    m = "surgical" [ [90 180 255] ]
+    m = "cloth"    [ [255 200 120] ]
+    [ [130 130 130] ]
+  )
+end
+
 to refresh-display
   ask humans [
-    ;; Base role colors when Healthy
-    if breed = citizens [ set color green ]
-    if breed = guards   [ set color cyan ]
-    if breed = doctors  [ set color yellow ]
-
-    ;; Health state overrides role color
-    if state = "Incubating"  [ set color orange ]
-    if state = "Symptomatic" [ set color red ]
-    if state = "Recovered"   [ set color blue ]
-
-    set label (ifelse-value
-      mask = "N95"      [ "N95" ]
-      mask = "surgical" [ "S" ]
-      mask = "cloth"    [ "C" ]
-      [ "" ]
+    (ifelse
+      color-by = "mask" [
+        set color mask-color mask
+      ]
+      color-by = "role" [
+        set color (ifelse-value breed = doctors [ doctor-color ] breed = guards [ guard-color ] [ citizen-color ])
+      ]
+      [
+        ;; disease state; healthy staff keep their role colour
+        set color (ifelse-value
+          state = "Incubating"  [ incubating-color ]
+          state = "Symptomatic" [ symptomatic-color ]
+          state = "Recovered"   [ recovered-color ]
+          breed = doctors       [ doctor-color ]
+          breed = guards        [ guard-color ]
+          [ healthy-color ])
+      ]
     )
-    set label-color ifelse-value in_shop [ white ] [ black ]
+
+    ;; People at home are indoors and hidden from the street view
+    set hidden? at-home?
+    set label ""
   ]
-  ask stores [
-    set label (word store_name " " store_capacity "/" store_capacity_limit)
-    set color 105
-    let s self
-    ask patches with [ zone = s ] [ set pcolor 103 ]
+
+  ;; The agent being watched gets a text label with its role, state and mask
+  if is-turtle? subject [
+    ask subject [
+      set label (word breed-name ", " state ", mask: " mask)
+      set label-color white
+    ]
   ]
-end]]></code>
+
+  if show-infection-map? and (not map-on? or ticks mod 6 = 0) [
+    ask patches with [ walkable ] [
+      set pcolor ifelse-value (infections-here = 0) [ gray - 3 ] [ scale-color red infections-here 0 8 ]
+    ]
+    set map-on? true
+  ]
+  if not show-infection-map? and map-on? [
+    ask patches with [ walkable ] [ set pcolor gray - 3 ]
+    set map-on? false
+  ]
+end
+
+to-report breed-name
+  report (ifelse-value breed = doctors [ "Doctor" ] breed = guards [ "Guard" ] [ "Citizen" ])
+end
+
+;; Spotlight helpers for the Interface buttons
+to watch-guard
+  ifelse any? guards with [ current-status != "off-duty" ]
+    [ watch one-of guards with [ current-status != "off-duty" ] ]
+    [ user-message "No guard is on duty." ]
+  refresh-display
+end
+
+to watch-sick-person
+  let candidates citizens with [ infected? and not at-home? ]
+  ifelse any? candidates
+    [ watch one-of candidates ]
+    [ user-message "No infected person is outside right now. Try again during the day." ]
+  refresh-display
+end
+
+to watch-citizen
+  let candidates citizens with [ not at-home? ]
+  ifelse any? candidates
+    [ watch one-of candidates ]
+    [ user-message "Everyone is at home right now. Try again during the day." ]
+  refresh-display
+end
+
+to stop-watching
+  if is-turtle? subject [ ask subject [ set label "" ] ]
+  reset-perspective
+end
+]]></code>
   <widgets>
-    <view x="290" wrappingAllowedX="false" y="55" frameRate="30.0" minPycor="-16" height="434" showTickCounter="true" patchSize="13.0" fontSize="10" wrappingAllowedY="false" width="434" tickCounterLabel="seconds" maxPycor="16" updateMode="1" maxPxcor="16" minPxcor="-16"></view>
-    <button x="10" y="10" height="35" disableUntilTicks="false" forever="false" kind="Observer" width="135" display="Setup">setup</button>
-    <button x="155" y="10" height="35" disableUntilTicks="true" forever="true" kind="Observer" width="135" display="Go / Stop">go</button>
-    <button x="300" y="10" height="35" disableUntilTicks="true" forever="false" kind="Observer" width="135" display="One second">go</button>
-    <slider x="740" step="1" y="380" max="10" width="270" display="initial-store-capacity" height="50" min="5" direction="Horizontal" default="5.0" variable="initial-store-capacity" units="customers"></slider>
-    <slider x="10" step="1" y="55" max="200" width="270" display="citizen-population" height="50" min="0" direction="Horizontal" default="30.0" variable="citizen-population"></slider>
-    <slider x="10" step="1" y="100" max="30" width="270" display="guard-population" height="50" min="0" direction="Horizontal" default="3.0" variable="guard-population"></slider>
-    <slider x="10" step="1" y="145" max="4 * initial-store-capacity" width="270" display="doctor-population" height="50" min="0" direction="Horizontal" default="4.0" variable="doctor-population"></slider>
-    <slider x="10" step="1" y="190" max="citizen-population" width="270" display="initial-infected" height="50" min="0" direction="Horizontal" default="3.0" variable="initial-infected"></slider>
-    <slider x="10" step="1" y="250" max="100" width="270" display="citizen-mask-percent" height="50" min="0" direction="Horizontal" default="50.0" variable="citizen-mask-percent" units="%"></slider>
-    <slider x="740" step="0.5" y="100" max="6" width="270" display="radius-setting" height="50" min="2" direction="Horizontal" default="4.0" variable="radius-setting" units="m"></slider>
-    <slider x="740" step="1" y="145" max="80" width="270" display="base-transmission-percent" height="50" min="50" direction="Horizontal" default="65.0" variable="base-transmission-percent" units="%"></slider>
-    <slider x="740" step="0.1" y="290" max="1" width="270" display="movement-speed" height="50" min="0.1" direction="Horizontal" default="0.4" variable="movement-speed" units="m/sec"></slider>
-    <slider x="740" step="1" y="335" max="30" width="270" display="enforcement-radius-setting" height="50" min="10" direction="Horizontal" default="20.0" variable="enforcement-radius-setting" units="m"></slider>
-    <monitor x="10" precision="0" y="400" height="60" fontSize="10" width="125" display="Citizens present">count citizens</monitor>
-    <monitor x="145" precision="0" y="400" height="60" fontSize="10" width="125" display="New infections">new-infections</monitor>
-    <monitor x="10" precision="0" y="450" height="60" fontSize="10" width="125" display="Purchases">completed_shopping</monitor>
-    <monitor x="145" precision="0" y="450" height="60" fontSize="10" width="125" display="Departures">normal_departures + escorted_departures</monitor>
-    <monitor x="740" precision="0" y="435" height="60" fontSize="10" width="270" display="New citizen arrivals">citizen-arrivals</monitor>
-    <plot x="10" autoPlotX="true" yMax="35.0" autoPlotY="true" yAxis="New cases" y="550" xMin="0.0" height="150" legend="false" xMax="60.0" yMin="0.0" width="1000" xAxis="Seconds" display="New infections">
+    <view x="300" wrappingAllowedX="false" y="10" frameRate="30.0" minPycor="-75" height="608" showTickCounter="true" patchSize="4.0" fontSize="10" wrappingAllowedY="false" width="608" tickCounterLabel="hours" maxPycor="75" updateMode="1" maxPxcor="75" minPxcor="-75"></view>
+    <button x="10" y="10" height="35" disableUntilTicks="false" forever="false" kind="Observer" width="90" display="Setup">setup</button>
+    <button x="105" y="10" height="35" disableUntilTicks="true" forever="true" kind="Observer" width="90" display="Go / Stop">go</button>
+    <button x="200" y="10" height="35" disableUntilTicks="true" forever="false" kind="Observer" width="90" display="One hour">go</button>
+    <slider x="10" step="10" y="55" max="2000" width="280" display="citizen-population" height="50" min="0" direction="Horizontal" default="1500.0" variable="citizen-population"></slider>
+    <slider x="10" step="1" y="105" max="50" width="280" display="initial-infected" height="50" min="0" direction="Horizontal" default="10.0" variable="initial-infected"></slider>
+    <slider x="10" step="1" y="155" max="100" width="280" display="doctor-population" height="50" min="0" direction="Horizontal" default="39.0" variable="doctor-population"></slider>
+    <slider x="10" step="1" y="205" max="100" width="280" display="guard-population" height="50" min="0" direction="Horizontal" default="10.0" variable="guard-population"></slider>
+    <slider x="10" step="1" y="265" max="100" width="280" display="citizen-mask-percent" height="50" min="0" direction="Horizontal" default="20.0" variable="citizen-mask-percent" units="%"></slider>
+    <slider x="10" step="1" y="315" max="100" width="280" display="vaccine-coverage" height="50" min="0" direction="Horizontal" default="10.0" variable="vaccine-coverage" units="% of eligible"></slider>
+    <switch x="10" y="365" height="40" on="false" variable="antivirals?" width="280" display="antivirals?"></switch>
+    <slider x="10" step="1" y="410" max="100" width="280" display="ineligible-percent" height="50" min="0" direction="Horizontal" default="10.0" variable="ineligible-percent" units="%"></slider>
+    <slider x="920" step="1" y="10" max="50" width="280" display="trip-percent" height="50" min="0" direction="Horizontal" default="10.0" variable="trip-percent" units="% / hour"></slider>
+    <slider x="920" step="1" y="60" max="20" width="280" display="movement-speed" height="50" min="1" direction="Horizontal" default="6.0" variable="movement-speed" units="patches/hr"></slider>
+    <slider x="920" step="0.5" y="110" max="3" width="280" display="radius-setting" height="50" min="0" direction="Horizontal" default="1.5" variable="radius-setting" units="patches"></slider>
+    <slider x="920" step="0.5" y="160" max="30" width="280" display="base-transmission-percent" height="50" min="0" direction="Horizontal" default="15.0" variable="base-transmission-percent" units="% / hour"></slider>
+    <slider x="920" step="0.5" y="210" max="5" width="280" display="enforcement-radius-setting" height="50" min="0" direction="Horizontal" default="2.0" variable="enforcement-radius-setting" units="patches"></slider>
+    <slider x="920" step="10" y="260" max="365" width="280" display="max-days" height="50" min="10" direction="Horizontal" default="120.0" variable="max-days" units="days"></slider>
+    <switch x="920" y="310" height="40" on="false" variable="show-infection-map?" width="280" display="show-infection-map?"></switch>
+    <monitor x="10" precision="0" y="470" height="60" fontSize="10" width="90" display="Day">current-day</monitor>
+    <monitor x="105" precision="0" y="470" height="60" fontSize="10" width="90" display="Hour">hour-of-day</monitor>
+    <monitor x="200" precision="0" y="470" height="60" fontSize="10" width="90" display="Infected now">count humans with [ infected? ]</monitor>
+    <monitor x="10" precision="1" y="535" height="60" fontSize="10" width="135" display="Prevalence %">current-prevalence</monitor>
+    <monitor x="155" precision="1" y="535" height="60" fontSize="10" width="135" display="Peak prevalence %">peak-prevalence</monitor>
+    <monitor x="10" precision="1" y="600" height="60" fontSize="10" width="135" display="Attack rate %">attack-rate</monitor>
+    <monitor x="155" precision="0" y="600" height="60" fontSize="10" width="135" display="New infections">new-infections</monitor>
+    <monitor x="920" precision="0" y="360" height="60" fontSize="10" width="135" display="Purchases">completed_shopping</monitor>
+    <monitor x="1065" precision="0" y="360" height="60" fontSize="10" width="135" display="Refusals / redirects">entry_refusals</monitor>
+    <monitor x="920" precision="0" y="425" height="60" fontSize="10" width="280" display="Area with most infections">top-area</monitor>
+    <monitor x="920" precision="0" y="490" height="60" fontSize="10" width="135" display="Out of home">count citizens with [ not at-home? ]</monitor>
+    <monitor x="1065" precision="0" y="490" height="60" fontSize="10" width="135" display="Open hospitals">count hospitals with [ is-open? ]</monitor>
+    <plot x="10" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="Agents" y="670" height="200" legend="true" xMax="240.0" yMin="0.0" width="590" xAxis="Hours" display="Disease states" xMin="0.0">
       <setup></setup>
       <update></update>
-      <pen interval="1.0" mode="0" display="New infections" color="-2674135" legend="false">
+      <pen interval="1.0" mode="0" display="Healthy" color="-8847496" legend="true">
         <setup></setup>
-        <update>plot new-infections</update>
+        <update>plot count humans with [ state = "Healthy" ]</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Incubating" color="-21976" legend="true">
+        <setup></setup>
+        <update>plot count humans with [ state = "Incubating" ]</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Symptomatic" color="-50116" legend="true">
+        <setup></setup>
+        <update>plot count humans with [ state = "Symptomatic" ]</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Recovered" color="-10832641" legend="true">
+        <setup></setup>
+        <update>plot count humans with [ state = "Recovered" ]</update>
       </pen>
     </plot>
+    <plot x="610" autoPlotX="true" yMax="5.0" autoPlotY="true" yAxis="% infected" y="670" height="200" legend="false" xMax="240.0" yMin="0.0" width="590" xAxis="Hours" display="Prevalence (%)" xMin="0.0">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="Prevalence" color="-2674135" legend="false">
+        <setup></setup>
+        <update>plot current-prevalence</update>
+      </pen>
+    </plot>
+    <chooser x="1210" y="10" height="60" variable="color-by" current="0" width="230" display="color-by">
+      <choice type="string" value="disease state"></choice>
+      <choice type="string" value="mask"></choice>
+      <choice type="string" value="role"></choice>
+    </chooser>
+    <button x="1210" y="75" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a guard">watch-guard</button>
+    <button x="1327" y="75" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a sick person">watch-sick-person</button>
+    <button x="1210" y="110" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a citizen">watch-citizen</button>
+    <button x="1327" y="110" height="30" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Stop watching">stop-watching</button>
+    <note x="1210" y="150" backgroundDark="-13816531" fontSize="13" width="230" markdown="false" height="22" textColorDark="-1315861" textColorLight="-1315861" backgroundLight="-13816531">LEGEND</note>
+    <note x="1210" y="172" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">People (color-by = disease state)</note>
+    <note x="1210" y="192" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8847496" textColorLight="-8847496" backgroundLight="-13816531">● Healthy citizen</note>
+    <note x="1210" y="212" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-21976" textColorLight="-21976" backgroundLight="-13816531">● Incubating (infectious, no fever yet)</note>
+    <note x="1210" y="232" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-50116" textColorLight="-50116" backgroundLight="-13816531">● Symptomatic (fever)</note>
+    <note x="1210" y="252" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" textColorLight="-10832641" backgroundLight="-13816531">● Recovered</note>
+    <note x="1210" y="272" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" textColorLight="-166" backgroundLight="-13816531">● Doctor (when healthy)</note>
+    <note x="1210" y="292" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" textColorLight="-37121" backgroundLight="-13816531">● Guard (when healthy)</note>
+    <note x="1210" y="318" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">color-by = mask</note>
+    <note x="1210" y="338" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8224126" textColorLight="-8224126" backgroundLight="-13816531">● No mask</note>
+    <note x="1210" y="358" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14216" textColorLight="-14216" backgroundLight="-13816531">● Cloth mask</note>
+    <note x="1210" y="378" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" textColorLight="-10832641" backgroundLight="-13816531">● Surgical mask</note>
+    <note x="1210" y="398" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1" textColorLight="-1" backgroundLight="-13816531">● N95 mask</note>
+    <note x="1210" y="424" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">color-by = role</note>
+    <note x="1210" y="444" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1315861" textColorLight="-1315861" backgroundLight="-13816531">● Citizen</note>
+    <note x="1210" y="464" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" textColorLight="-166" backgroundLight="-13816531">● Doctor</note>
+    <note x="1210" y="484" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" textColorLight="-37121" backgroundLight="-13816531">● Guard</note>
+    <note x="1210" y="510" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Buildings</note>
+    <note x="1210" y="530" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-3654596" textColorLight="-3654596" backgroundLight="-13816531">⌂ Clinic / hospital (house)</note>
+    <note x="1210" y="550" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14112076" textColorLight="-14112076" backgroundLight="-13816531">■ Pharmacy (box)</note>
+    <note x="1210" y="570" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4286936" textColorLight="-4286936" backgroundLight="-13816531">■ Market (square)</note>
+    <note x="1210" y="596" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Map</note>
+    <note x="1210" y="616" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-6250336" textColorLight="-6250336" backgroundLight="-13816531">━ Road (agents walk here)</note>
+    <note x="1210" y="636" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-42406" textColorLight="-42406" backgroundLight="-13816531">Red roads = infections (map switch on)</note>
+    <note x="1210" y="656" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">People at home are hidden.</note>
+    <note x="1210" y="676" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Watched agent shows a text label.</note>
   </widgets>
-  <info>## UPDATED BEHAVIOR — 28 October 2026
+  <info>## WHAT IS IT?
 
-Open this model, choose slider settings, and press Setup before Go. Sliders are captured at Setup. One tick is one simulated second. Role colors and infection colors remain; the color-key and last-action panels were removed.
+A GIS-integrated agent-based model of seasonal influenza A in an urban area (the BBBike / OpenStreetMap extract in data/, covering Makati City and its edges). It merges the GIS location layer from Testing.nlogox (road network, hospitals/clinics, pharmacies, markets) into the InfluenzaUrban person-agent model (citizens, doctors, guards, masks, vaccination, antivirals, age and risk factors).
 
-Customers choose staffed stores with available customer capacity. Temporarily busy staff remain eligible for later service. Customers already in a store with no assigned staff leave without a purchase. If there are no staff anywhere, customers leave without a purchase; replacement arrivals still maintain the chosen population. These ordinary departures increase the departure counter but not purchases.
+Main outputs: peak prevalence (highest % of agents infected at the same time) and the distribution of new infections across areas (barangay / neighbourhood points from places.shp).
 
-Purchases require an available, unreserved staff member in the same shop within one metre. The nearest eligible staff member performs the sale.
+## HOW IT WORKS
 
-An interaction ends after 30 seconds without movement or an absolute deadline of max(120, ceiling(120 / movement-speed)) simulated seconds. The speed-scaled deadline permits slow travel, is preserved through delegation and screening steps, and releases reservations and blocks on expiry. Both parties receive the existing 15-second cooldown. This deadline applies before escorting; paired escorts keep their existing movement.
+Scale: 1 tick = 1 simulated hour, starting 06:00 on day 1. The world is stretched to the extent of data/roads.shp (about 5.7 km by 6.4 km), so one patch is roughly 40 m.
 
-Event and test histories and status-message logging have been removed. Current per-agent state (including test results and action state), aggregate counters, and the infection plot remain. There is no recovery/death phase. Staff remain in assigned stores and guards remain in the mall. Only customers count toward store capacity.
+Map: road patches (walkable) are stamped from roads.shp; disconnected road fragments are dropped so every location is reachable. Each road patch is assigned to the nearest places.shp point (excluding the city-level point), which defines the areas used for outputs. Hospitals/clinics, pharmacies and markets are created from points.shp; each gets an entrance on the nearest road patch.
 
-This named model is standalone. The separate Viral Contagion.nlogox builder and source do not generate this variant.
+Routing: at setup, a breadth-first distance field is computed along the roads from every location entrance. Agents walk downhill on that field (movement-speed patches per hour) and drop breadcrumbs so they can retrace their route home.
+
+Citizens: each has a home road patch, chosen by area population. During the day (07:00-21:00) a citizen at home starts a trip with probability trip-percent per hour: an errand at one of the 5 nearest open pharmacies/markets (58%), a short walk on nearby roads (40%), or a vaccination visit at the nearest open clinic (2%, eligible and unvaccinated only). Everyone heads home at night. People at home are indoors and do not mix.
+
+Disease: Healthy, Incubating (48 h, infectious), Symptomatic (fever), Recovered. Each hour, every infectious agent out of the home exposes healthy agents out of the home within radius-setting patches. Per-contact probability = base-transmission-percent, reduced by both masks (cloth 20%, surgical 50%, N95 85%), extra PPE (30%), vaccination (50%), and increased for high-risk (x1.25) and senior (x1.15) agents. Recovery happens 168 h after infection (x1.3 for high-risk or seniors).
+
+Symptomatic citizens go to the nearest pharmacy/market for medicine (if eligible), then isolate at home. Medicine bought at a pharmacy is an antiviral only when antivirals? is on; antivirals shorten illness by 36 h (54 h when given by a doctor). Market medicine is symptom relief only.
+
+Doctors staff clinics (round-robin). A clinic with no on-duty doctor closes. Each doctor checks temperature, gives masks, treats fever, and vaccinates up to 3 waiting patients per hour. Guards patrol location entrances, screen up to 3 citizens per hour, send feverish people to a clinic and unmasked people to buy a mask. Locations have capacity limits and stock that restocks daily.
+
+## HOW TO USE IT
+
+1. Unzip data.zip next to this model so that data/roads.shp, data/points.shp and data/places.shp exist.
+2. Choose slider settings and press Setup (sliders are read at setup). Setup takes a few seconds while road distance fields are built.
+3. Press Go. The run stops when nobody is infected or after max-days.
+
+Intervention sliders: citizen-mask-percent (share of citizens who wear and buy masks), vaccine-coverage (% of eligible citizens vaccinated at the start), antivirals? (pharmacies and clinics dispense antivirals), ineligible-percent (share of agents who cannot receive vaccines or antivirals).
+
+Mobility sliders: trip-percent (chance per daytime hour of leaving home) and movement-speed.
+
+show-infection-map? colours road patches by the number of infections that happened there.
+
+## BEHAVIORSPACE EXPERIMENTS
+
+S0-baseline, S1-low-mobility, S2-combined-interventions and S3-limited-eligibility match the report's scenarios (30 runs each). Each records peak-prevalence, peak-day, attack-rate, top-area, top-area-share, areas-affected and infections-by-area. V0-zero-infected is the zero-input verification test.
+
+## THINGS TO NOTICE
+
+Where the hotspots form on the infection map (pharmacies and markets in dense areas), and how peak prevalence changes between scenarios.
+
+## LIMITATIONS
+
+Parameter values are provisional and not yet calibrated to DOH surveillance data. The data is in WGS84 lat/lon and is stretched to the world, so distances are approximate. There is no household transmission, and staff stay on duty around the clock.
 </info>
   <turtleShapes>
     <shape name="default" rotatable="true" editableColorIndex="0">
@@ -1860,5 +2174,317 @@ This named model is standalone. The separate Viral Contagion.nlogox builder and 
       </indicator>
     </shape>
   </linkShapes>
-  <previewCommands>setup repeat 75 [ go ]</previewCommands>
+  <previewCommands>setup repeat 48 [ go ]</previewCommands>
+  <experiments>
+    <experiment name="S0-baseline" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
+      <setup>setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>peak-prevalence</metric>
+        <metric>peak-day</metric>
+        <metric>attack-rate</metric>
+        <metric>total_infections</metric>
+        <metric>top-area</metric>
+        <metric>top-area-share</metric>
+        <metric>areas-affected</metric>
+        <metric>infections-by-area</metric>
+        <metric>ticks</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="citizen-population">
+          <value value="1500"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="initial-infected">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="doctor-population">
+          <value value="39"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="guard-population">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="citizen-mask-percent">
+          <value value="20"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="vaccine-coverage">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="antivirals?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="ineligible-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="trip-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="movement-speed">
+          <value value="6"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="radius-setting">
+          <value value="1.5"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="base-transmission-percent">
+          <value value="15"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="enforcement-radius-setting">
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="max-days">
+          <value value="120"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="show-infection-map?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="S1-low-mobility" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
+      <setup>setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>peak-prevalence</metric>
+        <metric>peak-day</metric>
+        <metric>attack-rate</metric>
+        <metric>total_infections</metric>
+        <metric>top-area</metric>
+        <metric>top-area-share</metric>
+        <metric>areas-affected</metric>
+        <metric>infections-by-area</metric>
+        <metric>ticks</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="citizen-population">
+          <value value="1500"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="initial-infected">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="doctor-population">
+          <value value="39"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="guard-population">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="citizen-mask-percent">
+          <value value="20"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="vaccine-coverage">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="antivirals?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="ineligible-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="trip-percent">
+          <value value="5"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="movement-speed">
+          <value value="6"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="radius-setting">
+          <value value="1.5"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="base-transmission-percent">
+          <value value="15"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="enforcement-radius-setting">
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="max-days">
+          <value value="120"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="show-infection-map?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="S2-combined-interventions" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
+      <setup>setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>peak-prevalence</metric>
+        <metric>peak-day</metric>
+        <metric>attack-rate</metric>
+        <metric>total_infections</metric>
+        <metric>top-area</metric>
+        <metric>top-area-share</metric>
+        <metric>areas-affected</metric>
+        <metric>infections-by-area</metric>
+        <metric>ticks</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="citizen-population">
+          <value value="1500"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="initial-infected">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="doctor-population">
+          <value value="39"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="guard-population">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="citizen-mask-percent">
+          <value value="60"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="vaccine-coverage">
+          <value value="40"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="antivirals?">
+          <value value="true"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="ineligible-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="trip-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="movement-speed">
+          <value value="6"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="radius-setting">
+          <value value="1.5"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="base-transmission-percent">
+          <value value="15"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="enforcement-radius-setting">
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="max-days">
+          <value value="120"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="show-infection-map?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="S3-limited-eligibility" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
+      <setup>setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>peak-prevalence</metric>
+        <metric>peak-day</metric>
+        <metric>attack-rate</metric>
+        <metric>total_infections</metric>
+        <metric>top-area</metric>
+        <metric>top-area-share</metric>
+        <metric>areas-affected</metric>
+        <metric>infections-by-area</metric>
+        <metric>ticks</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="citizen-population">
+          <value value="1500"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="initial-infected">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="doctor-population">
+          <value value="39"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="guard-population">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="citizen-mask-percent">
+          <value value="60"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="vaccine-coverage">
+          <value value="40"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="antivirals?">
+          <value value="true"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="ineligible-percent">
+          <value value="40"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="trip-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="movement-speed">
+          <value value="6"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="radius-setting">
+          <value value="1.5"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="base-transmission-percent">
+          <value value="15"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="enforcement-radius-setting">
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="max-days">
+          <value value="120"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="show-infection-map?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="V0-zero-infected" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
+      <setup>setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>peak-prevalence</metric>
+        <metric>peak-day</metric>
+        <metric>attack-rate</metric>
+        <metric>total_infections</metric>
+        <metric>top-area</metric>
+        <metric>top-area-share</metric>
+        <metric>areas-affected</metric>
+        <metric>infections-by-area</metric>
+        <metric>ticks</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="citizen-population">
+          <value value="1500"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="initial-infected">
+          <value value="0"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="doctor-population">
+          <value value="39"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="guard-population">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="citizen-mask-percent">
+          <value value="20"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="vaccine-coverage">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="antivirals?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="ineligible-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="trip-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="movement-speed">
+          <value value="6"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="radius-setting">
+          <value value="1.5"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="base-transmission-percent">
+          <value value="15"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="enforcement-radius-setting">
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="max-days">
+          <value value="120"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="show-infection-map?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+  </experiments>
 </model>

@@ -1,0 +1,8 @@
+"BehaviorSpace results (NetLogo 7.0.4)","Table version 2.0"
+"C:\Users\Michael Anthony\Documents\GitHub\CXSY101-VirusModel\InfluenzaUrban.nlogox"
+"V0-zero-infected"
+"12/03/2026 00:29:18:458 +0800"
+"min-pxcor","max-pxcor","min-pycor","max-pycor"
+"-75","75","-75","75"
+"[run number]","citizen-population","initial-infected","doctor-population","guard-population","citizen-mask-percent","vaccine-coverage","antivirals?","ineligible-percent","trip-percent","movement-speed","radius-setting","base-transmission-percent","enforcement-radius-setting","max-days","show-infection-map?","[step]","peak-prevalence","peak-day","attack-rate","total_infections","top-area","top-area-share","areas-affected","infections-by-area","ticks"
+"1","1500","0","39","10","20","10","false","10","10","6","1.5","15","2","120","false","0","0","0","0","0","none","0","0","[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]","0"
