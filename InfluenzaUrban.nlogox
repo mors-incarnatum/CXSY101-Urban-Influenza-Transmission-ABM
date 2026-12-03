@@ -1011,7 +1011,7 @@ to update-is-open
   ifelse breed = hospitals [
     let me self
     let active-docs count doctors with [ assigned-post = me and current-status != "off-duty" ]
-    let staffed? (not any? doctors) or (active-docs > 0)
+    let staffed? (active-docs > 0)
     set is-open? (not full?) and staffed?
   ] [
     set is-open? (not full?)
