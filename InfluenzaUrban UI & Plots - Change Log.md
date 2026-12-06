@@ -8,7 +8,7 @@ Updated the Interface plots, time-of-day display, and population/staffing slider
 
 | File | Change |
 | --- | --- |
-| `InfluenzaUrbanV5_2.nlogox` | Updated `Disease states` plot, replaced `Prevalence (%)` with multi-view `Comparison view` + `plot-view` chooser, added `Time of day` monitor, and expanded `citizen-population`, `doctor-population`, and `guard-population` slider bounds. |
+| `InfluenzaUrban.nlogox` | Updated `Disease states` plot, replaced `Prevalence (%)` with multi-view `Comparison view` + `plot-view` chooser, added `Time of day` monitor, and expanded `citizen-population`, `doctor-population`, and `guard-population` slider bounds. |
 | `InfluenzaUrban UI & Plots - Change Log.md` | Documented plot, display-only code, monitor, and slider-range updates. |
 
 ## Before and after
