@@ -4,7 +4,7 @@ December 6, 2026 · NetLogo 7.0.4
 
 ## Summary
 
-Updated the Interface plots, time-of-day display, and population/staffing slider bounds in `InfluenzaUrbanV5_2.nlogox`. The plot and monitor updates improve live readability and allow switching between epidemiological and intervention views without adding extra charts. The slider updates enable interactive scaling to 2%–10% of Makati City's 2024 PSA resident population (309,770) and full-facility staffing ceilings. All code additions are read-only display routines; agent rules, transmission logic, and RNG behavior remain unchanged.
+Updated the Interface plots, time-of-day display, and population/staffing slider bounds in `InfluenzaUrban.nlogox`. The plot and monitor updates improve live readability and allow switching between epidemiological and intervention views without adding extra charts. The slider updates enable interactive scaling to 2%–10% of Makati City's 2024 PSA resident population (309,770) and full-facility staffing ceilings. All code additions are read-only display routines; agent rules, transmission logic, and RNG behavior remain unchanged.
 
 | File | Change |
 | --- | --- |
