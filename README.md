@@ -1,4 +1,7 @@
-# CXSY101-VirusModel
+# CXSY101-Urban-Influenza-Transmission-ABM
+
+[![Contributors](https://img.shields.io/github/contributors/mors-incarnatum/CXSY101-VirusModel?style=for-the-badge&color=brightgreen)](https://github.com/mors-incarnatum/CXSY101-VirusModel/graphs/contributors)
+[![Built with NetLogo 7.0.4](https://img.shields.io/badge/Built%20with-NetLogo%207.0.4-45B29D?style=for-the-badge)](https://www.netlogo.org/)
 
 GIS agent-based model of urban influenza (NetLogo 7.0.4).
 
@@ -12,3 +15,7 @@ GIS agent-based model of urban influenza (NetLogo 7.0.4).
 3. BehaviorSpace experiments `S0-baseline`, `S1-low-mobility`, `S2-combined-interventions`, `S3-limited-eligibility` (30 runs each) and `V0-zero-infected` match the report's scenarios.
 
 See the model's Info tab for details.
+
+## Top Contributors
+
+[![Top GitHub contributors](https://contrib.rocks/image?repo=mors-incarnatum/CXSY101-VirusModel&max=3&columns=3)](https://github.com/mors-incarnatum/CXSY101-VirusModel/graphs/contributors)
