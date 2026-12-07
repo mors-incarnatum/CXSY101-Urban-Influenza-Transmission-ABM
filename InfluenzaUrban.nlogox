@@ -1367,7 +1367,7 @@ end]]></code>
     <button x="105" y="10" height="35" disableUntilTicks="true" forever="true" kind="Observer" width="90" display="Go / Stop">go</button>
     <button x="200" y="10" height="35" disableUntilTicks="true" forever="false" kind="Observer" width="90" display="One hour">go</button>
     <slider x="10" step="5" y="55" max="30977" width="280" display="citizen-population" height="50" min="0" direction="Horizontal" default="6195.0" variable="citizen-population"></slider>
-    <slider x="10" step="1" y="105" max="50" width="280" display="initial-infected" height="50" min="0" direction="Horizontal" default="10.0" variable="initial-infected"></slider>
+    <slider x="10" step="1" y="105" max="100" width="280" display="initial-infected" height="50" min="0" direction="Horizontal" default="10.0" variable="initial-infected"></slider>
     <slider x="10" step="1" y="155" max="200" width="280" display="doctor-population" height="50" min="0" direction="Horizontal" default="39.0" variable="doctor-population"></slider>
     <slider x="10" step="1" y="205" max="150" width="280" display="guard-population" height="50" min="0" direction="Horizontal" default="10.0" variable="guard-population"></slider>
     <slider x="10" step="1" y="265" max="100" width="280" display="citizen-mask-percent" height="50" min="0" direction="Horizontal" default="20.0" variable="citizen-mask-percent" units="%"></slider>
@@ -1409,7 +1409,7 @@ end]]></code>
         <update>plot count humans with [ state = "Recovered" ]</update>
       </pen>
     </plot>
-    <plot x="610" autoPlotX="true" yMax="5.0" autoPlotY="true" yAxis="% infected" y="670" xMin="0.0" height="200" legend="true" xMax="240.0" yMin="0.0" width="590" xAxis="Hours" display="Comparison view">
+    <plot x="610" autoPlotX="true" yMax="5.0" autoPlotY="true" yAxis="Value (% or Cases)" y="670" xMin="0.0" height="200" legend="true" xMax="240.0" yMin="0.0" width="590" xAxis="Hours" display="Comparison view">
       <setup></setup>
       <update></update>
     </plot>
