@@ -1,0 +1,8 @@
+"BehaviorSpace results (NetLogo 7.0.4)","Table version 2.0"
+"InfluenzaUrban.nlogox"
+"population-limits"
+"12/07/2026 17:15:52:391 +0800"
+"min-pxcor","max-pxcor","min-pycor","max-pycor"
+"-75","75","-75","75"
+"[run number]","citizen-population","guard-population","doctor-population","initial-infected","show-infection-map?","[step]","count citizens","count guards","count doctors","count humans","ticks","12345"
+"1","30977","150","200","0","false","0","30977","150","200","31327","0","12345"

@@ -1366,10 +1366,10 @@ end]]></code>
     <button x="10" y="10" height="35" disableUntilTicks="false" forever="false" kind="Observer" width="90" display="Setup">setup</button>
     <button x="105" y="10" height="35" disableUntilTicks="true" forever="true" kind="Observer" width="90" display="Go / Stop">go</button>
     <button x="200" y="10" height="35" disableUntilTicks="true" forever="false" kind="Observer" width="90" display="One hour">go</button>
-    <slider x="10" step="10" y="55" max="2000" width="280" display="citizen-population" height="50" min="0" direction="Horizontal" default="1500.0" variable="citizen-population"></slider>
+    <slider x="10" step="5" y="55" max="30977" width="280" display="citizen-population" height="50" min="0" direction="Horizontal" default="6195.0" variable="citizen-population"></slider>
     <slider x="10" step="1" y="105" max="50" width="280" display="initial-infected" height="50" min="0" direction="Horizontal" default="10.0" variable="initial-infected"></slider>
-    <slider x="10" step="1" y="155" max="100" width="280" display="doctor-population" height="50" min="0" direction="Horizontal" default="39.0" variable="doctor-population"></slider>
-    <slider x="10" step="1" y="205" max="100" width="280" display="guard-population" height="50" min="0" direction="Horizontal" default="10.0" variable="guard-population"></slider>
+    <slider x="10" step="1" y="155" max="200" width="280" display="doctor-population" height="50" min="0" direction="Horizontal" default="39.0" variable="doctor-population"></slider>
+    <slider x="10" step="1" y="205" max="150" width="280" display="guard-population" height="50" min="0" direction="Horizontal" default="10.0" variable="guard-population"></slider>
     <slider x="10" step="1" y="265" max="100" width="280" display="citizen-mask-percent" height="50" min="0" direction="Horizontal" default="20.0" variable="citizen-mask-percent" units="%"></slider>
     <slider x="10" step="1" y="315" max="100" width="280" display="vaccine-coverage" height="50" min="0" direction="Horizontal" default="10.0" variable="vaccine-coverage" units="% of eligible"></slider>
     <switch x="10" y="365" height="40" on="false" variable="antivirals?" width="280" display="antivirals?"></switch>
@@ -1422,33 +1422,33 @@ end]]></code>
     <button x="1327" y="75" height="35" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a sick person">watch-sick-person</button>
     <button x="1210" y="110" height="35" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Watch a citizen">watch-citizen</button>
     <button x="1327" y="110" height="35" disableUntilTicks="false" forever="false" kind="Observer" width="112" display="Stop watching">stop-watching</button>
-    <note x="1210" y="150" backgroundDark="-13816531" fontSize="13" width="230" markdown="false" height="22" textColorDark="-1315861" textColorLight="-1315861" backgroundLight="-13816531">LEGEND</note>
-    <note x="1210" y="172" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">People (color-by = disease state)</note>
-    <note x="1210" y="192" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8847496" textColorLight="-8847496" backgroundLight="-13816531">● Healthy citizen</note>
-    <note x="1210" y="212" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-21976" textColorLight="-21976" backgroundLight="-13816531">● Incubating (infectious, no fever yet)</note>
-    <note x="1210" y="232" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-50116" textColorLight="-50116" backgroundLight="-13816531">● Symptomatic (fever)</note>
-    <note x="1210" y="252" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" textColorLight="-10832641" backgroundLight="-13816531">● Recovered</note>
-    <note x="1210" y="272" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" textColorLight="-166" backgroundLight="-13816531">● Doctor (when healthy)</note>
-    <note x="1210" y="292" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" textColorLight="-37121" backgroundLight="-13816531">● Guard (when healthy)</note>
-    <note x="1210" y="318" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">color-by = mask</note>
-    <note x="1210" y="338" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8224126" textColorLight="-8224126" backgroundLight="-13816531">● No mask</note>
-    <note x="1210" y="358" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14216" textColorLight="-14216" backgroundLight="-13816531">● Cloth mask</note>
-    <note x="1210" y="378" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" textColorLight="-10832641" backgroundLight="-13816531">● Surgical mask</note>
-    <note x="1210" y="398" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1" textColorLight="-1" backgroundLight="-13816531">● N95 mask</note>
-    <note x="1210" y="424" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">color-by = role</note>
-    <note x="1210" y="444" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1315861" textColorLight="-1315861" backgroundLight="-13816531">● Citizen</note>
-    <note x="1210" y="464" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" textColorLight="-166" backgroundLight="-13816531">● Doctor</note>
-    <note x="1210" y="484" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" textColorLight="-37121" backgroundLight="-13816531">● Guard</note>
-    <note x="1210" y="510" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Buildings</note>
-    <note x="1210" y="530" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-3654596" textColorLight="-3654596" backgroundLight="-13816531">⌂ Clinic / hospital (house)</note>
-    <note x="1210" y="550" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14112076" textColorLight="-14112076" backgroundLight="-13816531">■ Pharmacy (box)</note>
-    <note x="1210" y="570" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4286936" textColorLight="-4286936" backgroundLight="-13816531">■ Market (square)</note>
-    <note x="1210" y="596" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Map</note>
-    <note x="1210" y="616" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-6250336" textColorLight="-6250336" backgroundLight="-13816531">━ Road (agents walk here)</note>
-    <note x="1210" y="636" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-42406" textColorLight="-42406" backgroundLight="-13816531">Red roads = infections (map switch on)</note>
-    <note x="1210" y="656" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">People at home are hidden.</note>
-    <note x="1210" y="676" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" textColorLight="-4276546" backgroundLight="-13816531">Watched agent shows a text label.</note>
-    <chooser x="780" y="875" height="60" variable="plot-view" current="0" width="250" display="plot-view">
+    <note x="1210" y="150" backgroundDark="-13816531" fontSize="13" width="230" markdown="false" height="22" textColorDark="-1315861" backgroundLight="-723466" textColorLight="-13354432">LEGEND</note>
+    <note x="1210" y="172" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" backgroundLight="-723466" textColorLight="-13354432">People (color-by = disease state)</note>
+    <note x="1210" y="192" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8847496" backgroundLight="-723466" textColorLight="-15570158">● Healthy citizen</note>
+    <note x="1210" y="212" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-21976" backgroundLight="-723466" textColorLight="-9093120">● Incubating (infectious, no fever yet)</note>
+    <note x="1210" y="232" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-50116" backgroundLight="-723466" textColorLight="-6291456">● Symptomatic (fever)</note>
+    <note x="1210" y="252" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" backgroundLight="-723466" textColorLight="-16754031">● Recovered</note>
+    <note x="1210" y="272" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" backgroundLight="-723466" textColorLight="-9739008">● Doctor (when healthy)</note>
+    <note x="1210" y="292" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" backgroundLight="-723466" textColorLight="-7995300">● Guard (when healthy)</note>
+    <note x="1210" y="318" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" backgroundLight="-723466" textColorLight="-13354432">color-by = mask</note>
+    <note x="1210" y="338" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-8224126" backgroundLight="-723466" textColorLight="-11250604">● No mask</note>
+    <note x="1210" y="358" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14216" backgroundLight="-723466" textColorLight="-9092096">● Cloth mask</note>
+    <note x="1210" y="378" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-10832641" backgroundLight="-723466" textColorLight="-16754031">● Surgical mask</note>
+    <note x="1210" y="398" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1" backgroundLight="-723466" textColorLight="-13354432">● N95 mask</note>
+    <note x="1210" y="424" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" backgroundLight="-723466" textColorLight="-13354432">color-by = role</note>
+    <note x="1210" y="444" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-1315861" backgroundLight="-723466" textColorLight="-13354432">● Citizen</note>
+    <note x="1210" y="464" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-166" backgroundLight="-723466" textColorLight="-9739008">● Doctor</note>
+    <note x="1210" y="484" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-37121" backgroundLight="-723466" textColorLight="-7995300">● Guard</note>
+    <note x="1210" y="510" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" backgroundLight="-723466" textColorLight="-13354432">Buildings</note>
+    <note x="1210" y="530" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-3654596" backgroundLight="-723466" textColorLight="-7464165">⌂ Clinic / hospital (house)</note>
+    <note x="1210" y="550" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-14112076" backgroundLight="-723466" textColorLight="-16751765">■ Pharmacy (box)</note>
+    <note x="1210" y="570" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4286936" backgroundLight="-723466" textColorLight="-9480448">■ Market (square)</note>
+    <note x="1210" y="596" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" backgroundLight="-723466" textColorLight="-13354432">Map</note>
+    <note x="1210" y="616" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-6250336" backgroundLight="-723466" textColorLight="-11316397">━ Road (agents walk here)</note>
+    <note x="1210" y="636" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-42406" backgroundLight="-723466" textColorLight="-6750208">Red roads = infections (map switch on)</note>
+    <note x="1210" y="656" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" backgroundLight="-723466" textColorLight="-13354432">People at home are hidden.</note>
+    <note x="1210" y="676" backgroundDark="-13816531" fontSize="12" width="230" markdown="false" height="20" textColorDark="-4276546" backgroundLight="-723466" textColorLight="-13354432">Watched agent shows a text label.</note>
+    <chooser x="780" y="875" height="60" variable="plot-view" current="3" width="250" display="plot-view">
       <choice type="string" value="Prevalence &amp; Attack Rate %"></choice>
       <choice type="string" value="Daily New Cases"></choice>
       <choice type="string" value="Weekly New Cases"></choice>
@@ -2338,7 +2338,7 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
   <previewCommands>setup repeat 48 [ go ]</previewCommands>
   <experiments>
     <experiment name="S0-baseline" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
-      <setup>setup</setup>
+      <setup>random-seed (261207000 + behaviorspace-run-number) setup</setup>
       <go>go</go>
       <metrics>
         <metric>peak-prevalence</metric>
@@ -2349,11 +2349,12 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
         <metric>top-area-share</metric>
         <metric>areas-affected</metric>
         <metric>infections-by-area</metric>
+        <metric>261207000 + behaviorspace-run-number</metric>
         <metric>ticks</metric>
       </metrics>
       <constants>
         <enumeratedValueSet variable="citizen-population">
-          <value value="1500"></value>
+          <value value="6195"></value>
         </enumeratedValueSet>
         <enumeratedValueSet variable="initial-infected">
           <value value="10"></value>
@@ -2400,7 +2401,7 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
       </constants>
     </experiment>
     <experiment name="S1-low-mobility" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
-      <setup>setup</setup>
+      <setup>random-seed (261208000 + behaviorspace-run-number) setup</setup>
       <go>go</go>
       <metrics>
         <metric>peak-prevalence</metric>
@@ -2411,11 +2412,12 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
         <metric>top-area-share</metric>
         <metric>areas-affected</metric>
         <metric>infections-by-area</metric>
+        <metric>261208000 + behaviorspace-run-number</metric>
         <metric>ticks</metric>
       </metrics>
       <constants>
         <enumeratedValueSet variable="citizen-population">
-          <value value="1500"></value>
+          <value value="6195"></value>
         </enumeratedValueSet>
         <enumeratedValueSet variable="initial-infected">
           <value value="10"></value>
@@ -2462,7 +2464,7 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
       </constants>
     </experiment>
     <experiment name="S2-combined-interventions" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
-      <setup>setup</setup>
+      <setup>random-seed (261209000 + behaviorspace-run-number) setup</setup>
       <go>go</go>
       <metrics>
         <metric>peak-prevalence</metric>
@@ -2473,11 +2475,12 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
         <metric>top-area-share</metric>
         <metric>areas-affected</metric>
         <metric>infections-by-area</metric>
+        <metric>261209000 + behaviorspace-run-number</metric>
         <metric>ticks</metric>
       </metrics>
       <constants>
         <enumeratedValueSet variable="citizen-population">
-          <value value="1500"></value>
+          <value value="6195"></value>
         </enumeratedValueSet>
         <enumeratedValueSet variable="initial-infected">
           <value value="10"></value>
@@ -2524,7 +2527,7 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
       </constants>
     </experiment>
     <experiment name="S3-limited-eligibility" repetitions="30" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
-      <setup>setup</setup>
+      <setup>random-seed (261210000 + behaviorspace-run-number) setup</setup>
       <go>go</go>
       <metrics>
         <metric>peak-prevalence</metric>
@@ -2535,11 +2538,12 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
         <metric>top-area-share</metric>
         <metric>areas-affected</metric>
         <metric>infections-by-area</metric>
+        <metric>261210000 + behaviorspace-run-number</metric>
         <metric>ticks</metric>
       </metrics>
       <constants>
         <enumeratedValueSet variable="citizen-population">
-          <value value="1500"></value>
+          <value value="6195"></value>
         </enumeratedValueSet>
         <enumeratedValueSet variable="initial-infected">
           <value value="10"></value>
@@ -2585,8 +2589,8 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
         </enumeratedValueSet>
       </constants>
     </experiment>
-    <experiment name="V0-zero-infected" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
-      <setup>setup</setup>
+    <experiment name="S4-maximum-population" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
+      <setup>random-seed (261212000 + behaviorspace-run-number) setup</setup>
       <go>go</go>
       <metrics>
         <metric>peak-prevalence</metric>
@@ -2597,11 +2601,75 @@ Parameter values are provisional and not yet calibrated to DOH surveillance data
         <metric>top-area-share</metric>
         <metric>areas-affected</metric>
         <metric>infections-by-area</metric>
+        <metric>261212000 + behaviorspace-run-number</metric>
         <metric>ticks</metric>
       </metrics>
       <constants>
         <enumeratedValueSet variable="citizen-population">
-          <value value="1500"></value>
+          <value value="30977"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="initial-infected">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="doctor-population">
+          <value value="200"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="guard-population">
+          <value value="150"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="citizen-mask-percent">
+          <value value="20"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="vaccine-coverage">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="antivirals?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="ineligible-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="trip-percent">
+          <value value="10"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="movement-speed">
+          <value value="6"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="radius-setting">
+          <value value="1.5"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="base-transmission-percent">
+          <value value="15"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="enforcement-radius-setting">
+          <value value="2"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="max-days">
+          <value value="120"></value>
+        </enumeratedValueSet>
+        <enumeratedValueSet variable="show-infection-map?">
+          <value value="false"></value>
+        </enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="V0-zero-infected" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="2880">
+      <setup>random-seed (261211000 + behaviorspace-run-number) setup</setup>
+      <go>go</go>
+      <metrics>
+        <metric>peak-prevalence</metric>
+        <metric>peak-day</metric>
+        <metric>attack-rate</metric>
+        <metric>total_infections</metric>
+        <metric>top-area</metric>
+        <metric>top-area-share</metric>
+        <metric>areas-affected</metric>
+        <metric>infections-by-area</metric>
+        <metric>261211000 + behaviorspace-run-number</metric>
+        <metric>ticks</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="citizen-population">
+          <value value="6195"></value>
         </enumeratedValueSet>
         <enumeratedValueSet variable="initial-infected">
           <value value="0"></value>

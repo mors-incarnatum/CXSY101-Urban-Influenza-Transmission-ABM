@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<experiments>
+  <experiment name="population-limits" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+    <setup>random-seed 12345 setup</setup>
+    <go>go</go>
+    <metrics>
+      <metric>count citizens</metric>
+      <metric>count guards</metric>
+      <metric>count doctors</metric>
+      <metric>count humans</metric>
+      <metric>ticks</metric>
+      <metric>12345</metric>
+    </metrics>
+    <constants>
+      <enumeratedValueSet variable="citizen-population"><value value="30977" /></enumeratedValueSet>
+      <enumeratedValueSet variable="guard-population"><value value="150" /></enumeratedValueSet>
+      <enumeratedValueSet variable="doctor-population"><value value="200" /></enumeratedValueSet>
+      <enumeratedValueSet variable="initial-infected"><value value="0" /></enumeratedValueSet>
+      <enumeratedValueSet variable="show-infection-map?"><value value="false" /></enumeratedValueSet>
+    </constants>
+  </experiment>
+</experiments>

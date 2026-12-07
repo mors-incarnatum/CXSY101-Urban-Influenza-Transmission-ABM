@@ -1,0 +1,8 @@
+"BehaviorSpace results (NetLogo 7.0.4)","Table version 2.0"
+"InfluenzaUrban.nlogox"
+"S4-maximum-population"
+"12/07/2026 17:18:31:911 +0800"
+"min-pxcor","max-pxcor","min-pycor","max-pycor"
+"-75","75","-75","75"
+"[run number]","citizen-population","initial-infected","doctor-population","guard-population","citizen-mask-percent","vaccine-coverage","antivirals?","ineligible-percent","trip-percent","movement-speed","radius-setting","base-transmission-percent","enforcement-radius-setting","max-days","show-infection-map?","[step]","peak-prevalence","peak-day","attack-rate","total_infections","top-area","top-area-share","areas-affected","infections-by-area","261212000 + behaviorspace-run-number","ticks"
+"1","30977","10","200","150","20","10","false","10","10","6","1.5","15","2","120","false","443","97.58036198806141","6.583333333333333","97.61228333386535","30579","San Andres","22.09427851745232","32","[126 2552 1297 1947 981 260 57 166 950 882 131 1503 95 885 943 206 692 966 574 6754 944 139 1135 64 152 797 989 431 343 1135 621 1852]","261212001","443"
